@@ -4,13 +4,15 @@
 
 A self-hosted, lightweight Airflow / GitHub Actions engine built with **.NET 9**.
 Dagforge turns a declarative job graph into a lease-based, retry-aware execution
-plan and exposes the same domain engine to a REST API, a gRPC worker fleet, and
-real-time log consumers.
+plan and is designed to expose the same domain engine to a REST API, a gRPC
+worker fleet, and real-time log consumers.
 
-> **Status: Phase 1 complete.**
-> Domain model, DAG algorithms, execution planner, and tests are implemented.
-> gRPC, the Worker node, SignalR, EF Core persistence, and the REST API are
-> intentionally deferred to Phase 2.
+> **Status: Phase 2 in progress.**
+> Phase 1 (domain model, DAG algorithms, execution planner) is complete.
+> Phase 2 currently ships EF Core 9/PostgreSQL persistence, atomic job leasing
+> with `FOR UPDATE SKIP LOCKED`, and a 5-second lease-expiry reaper.
+> gRPC, the Worker node, SignalR, the REST API, and the ASP.NET host remain
+> deferred to later phases.
 
 ---
 
@@ -40,20 +42,38 @@ dagforge/
 │   │   │   ├── DagValidationService.cs   # Kahn + 3-colour DFS
 │   │   │   ├── DagValidationReport.cs
 │   │   │   └── DagErrors.cs
-│   │   └── Execution/
-│   │       ├── IWorkflowExecutionPlanner.cs
-│   │       ├── WorkflowExecutionPlanner.cs # EvaluateReadyJobs
-│   │       └── ExecutionEvaluation.cs
-│   └── Dagforge.Infrastructure/  # reserved for EF Core 9 / Npgsql (Phase 2)
+│   │   ├── Execution/
+│   │   │   ├── IWorkflowExecutionPlanner.cs
+│   │   │   ├── WorkflowExecutionPlanner.cs # EvaluateReadyJobs
+│   │   │   └── ExecutionEvaluation.cs
+│   │   └── Leasing/
+│   │       ├── IJobLeaseRepository.cs      # atomic claim port
+│   │       ├── JobLease.cs
+│   │       ├── ILeaseReaperRepository.cs
+│   │       ├── ExpiredLeaseReaper.cs       # retry/fail/cascade rules
+│   │       └── LeaseReapReport.cs
+│   ├── Dagforge.Infrastructure/
+│   │   ├── Persistence/
+│   │   │   ├── DagforgeDbContext.cs
+│   │   │   ├── DagforgeDbContextFactory.cs
+│   │   │   ├── Configurations/            # Fluent API, snake_case schema
+│   │   │   ├── Migrations/                # InitialCreate
+│   │   │   └── Repositories/
+│   │   │       ├── JobLeaseRepository.cs   # FOR UPDATE SKIP LOCKED
+│   │   │       └── LeaseReaperRepository.cs
+│   │   ├── BackgroundServices/
+│   │   │   └── LeaseExpirationReaperService.cs
+│   │   └── InfrastructureServiceCollectionExtensions.cs
 └── tests/
     └── Dagforge.Tests/           # xUnit + FluentAssertions 6.12.2
         ├── Application/
         ├── Domain/
+        ├── Infrastructure/        # model + PostgreSQL integration tests
         └── Support/
 ```
 
-Phase 2 adds `src/Dagforge.Api`, `src/Dagforge.Worker`, and
-`src/Dagforge.Contracts`.
+Phase 3 adds `src/Dagforge.Api`, `src/Dagforge.Worker`, and
+`src/Dagforge.Contracts` (protos, gRPC, SignalR).
 
 ---
 
@@ -102,7 +122,32 @@ dotnet add tests/Dagforge.Tests reference src/Dagforge.Domain \
 dotnet add tests/Dagforge.Tests package FluentAssertions --version 6.12.2
 ```
 
-### 2.3 Phase 2 commands (deferred — do not run yet)
+### 2.3 Phase 2 commands (already executed)
+
+```bash
+# Persistence stack pinned to the .NET 9 servicing band.
+dotnet add src/Dagforge.Infrastructure package Npgsql.EntityFrameworkCore.PostgreSQL --version 9.0.4
+dotnet add src/Dagforge.Infrastructure package Microsoft.EntityFrameworkCore          --version 9.0.23
+dotnet add src/Dagforge.Infrastructure package Microsoft.EntityFrameworkCore.Relational --version 9.0.23
+dotnet add src/Dagforge.Infrastructure package Microsoft.EntityFrameworkCore.Design     --version 9.0.23
+dotnet add src/Dagforge.Infrastructure package Microsoft.Extensions.Hosting.Abstractions --version 9.0.23
+dotnet add src/Dagforge.Infrastructure package Microsoft.Extensions.Logging.Abstractions --version 9.0.23
+
+# Local tool manifest for migrations.
+dotnet new tool-manifest
+dotnet tool install dotnet-ef --version 9.0.23
+
+export DAGFORGE_CONNECTION="Host=127.0.0.1;Port=5432;Database=dagforge;Username=postgres;Password=postgres"
+dotnet ef migrations add InitialCreate \
+  --project src/Dagforge.Infrastructure \
+  --startup-project src/Dagforge.Infrastructure \
+  --output-dir Persistence/Migrations
+dotnet ef database update \
+  --project src/Dagforge.Infrastructure \
+  --startup-project src/Dagforge.Infrastructure
+```
+
+### 2.4 Phase 3 commands (not executed yet)
 
 ```bash
 dotnet new webapi  -n Dagforge.Api     -o src/Dagforge.Api     -f net9.0 --use-controllers
@@ -114,9 +159,6 @@ dotnet sln add src/Dagforge.Api src/Dagforge.Worker src/Dagforge.Contracts
 dotnet add src/Dagforge.Api reference src/Dagforge.Application src/Dagforge.Infrastructure src/Dagforge.Contracts
 dotnet add src/Dagforge.Worker reference src/Dagforge.Contracts
 
-# Persistence + transport (Phase 2)
-dotnet add src/Dagforge.Infrastructure package Npgsql.EntityFrameworkCore.PostgreSQL --version 9.*
-dotnet add src/Dagforge.Infrastructure package Microsoft.EntityFrameworkCore.Design --version 9.*
 dotnet add src/Dagforge.Api package Grpc.AspNetCore --version 2.*
 dotnet add src/Dagforge.Worker package Grpc.Net.Client --version 2.*
 dotnet add src/Dagforge.Contracts package Grpc.Tools --version 2.*
@@ -219,12 +261,118 @@ skipped executions plus remaining counts.
 
 ---
 
-## 5. Test coverage (74 tests)
+## 5. Persistence, leasing and reaping
 
-`dotnet test` result:
+### 5.1 Relational model
+
+`DagforgeDbContext` maps the aggregates with Fluent API only; the domain
+entities contain no EF attributes or `DbContext` types.
+
+| Table | Notes |
+|---|---|
+| `workflow_definitions` | one row per DAG blueprint |
+| `job_definitions` | `dependency_ids` is a PostgreSQL `uuid[]`; unique `(workflow_definition_id, task_key)` |
+| `workflow_runs` | `status` stored as a string; indexed by `(status, created_at)` |
+| `job_executions` | lease state; indexed by `(status, lease_expires_at)` and `(status, created_at, id)` |
+
+`JobExecution` carries a shadow `uint xmin` mapped to PostgreSQL's system
+column. It is a real optimistic-concurrency token (EF adds `WHERE xmin = …`
+to updates) but is deliberately **not** emitted by the migration, because
+PostgreSQL owns that column.
+
+### 5.2 Atomic job acquisition
+
+`IJobLeaseRepository.TryAcquireNextReadyJobAsync(workerId, leaseDuration)`
+returns a self-contained `JobLease`, or `null` when nothing is ready. The
+PostgreSQL implementation claims work in one transaction:
+
+```sql
+SELECT e.id, j.task_key, j.command_payload, j.timeout_seconds
+FROM job_executions AS e
+JOIN job_definitions AS j ON j.id = e.job_definition_id
+WHERE e.status = 'Ready'
+ORDER BY e.created_at, e.id
+LIMIT 1
+FOR UPDATE OF e SKIP LOCKED;
+```
+
+1. `FOR UPDATE OF e` locks exactly one ready row; `SKIP LOCKED` makes a
+   competing orchestrator skip it and take the next one instead of blocking.
+2. The locked row is loaded through EF and passed to the domain
+   `JobExecution.Lease(...)` transition, so every state invariant — including
+   `AttemptCount++` — is preserved.
+3. `SaveChanges` writes the update while the lock is held, then the
+   transaction commits. Two workers can never receive the same execution.
+
+Claims are FIFO by `(created_at, id)`. An attempt is consumed at lease time,
+so `MaxRetries = N` still yields exactly `N + 1` executions.
+
+### 5.3 Lease-expiry reaper
+
+`LeaseExpirationReaperService` is a `BackgroundService` driven by a
+`PeriodicTimer`:
+
+```text
+every 5 s:
+  create a DI scope
+  find runs holding Leased/Running executions with lease_expires_at < now
+  for each run: RequeueIfLeaseExpired on every expired execution
+  EvaluateReadyJobs  -> cascade skips
+  TryComplete        -> finalize run
+  SaveChanges
+  log a report; on transient failure, retry on the next tick
+```
+
+`ExpiredLeaseReaper` lives in the application layer and depends on
+`ILeaseReaperRepository`, so retry, terminal-failure, and cascade-skip rules
+are unit-tested without a database. Two important invariants:
+
+* **Both `Leased` and `Running` are reclaimable.** A worker that acknowledges
+  a job and then dies leaves a `Running` execution behind; ignoring it would
+  strand the run forever.
+* **Reaping does not increment `AttemptCount`.** The attempt was already
+  consumed when the lease was granted. Incrementing again would silently
+  shorten every retry budget by one.
+
+A run that has a failed execution finalizes as `Failed`; jobs blocked behind
+it become `Skipped` in the same pass.
+
+### 5.4 Composition
+
+```csharp
+services.AddDagforgeInfrastructure(connectionString);
+```
+
+registers the `DbContext`, both repositories, the application use cases
+(validation, planner, reaper), and the hosted reaper. Workers only need the
+`IJobLeaseRepository` port; they never touch EF.
+
+Before exposing jobs to workers, a run is materialized and its roots are made
+ready with the Phase 1 planner:
+
+```csharp
+var run = WorkflowRun.Create(definition, now).Value;
+run.Start(now);
+planner.EvaluateReadyJobs(run);
+// persist definition + run, then workers can lease Ready executions
+```
+
+---
+
+## 6. Test coverage (74 Phase 1 tests + 19 Phase 2 tests)
+
+
+`dotnet test` result (no database required):
 
 ```
-Passed! - Failed: 0, Passed: 74, Skipped: 0, Total: 74
+Passed! - Failed: 0, Passed: 89, Skipped: 4, Total: 93
+```
+
+With `DAGFORGE_TEST_DB` pointing at a disposable PostgreSQL database, the four
+integration tests also run:
+
+```
+Passed! - Failed: 0, Passed: 93, Skipped: 0, Total: 93
 ```
 
 | Area | Proven behaviour |
@@ -237,6 +385,10 @@ Passed! - Failed: 0, Passed: 74, Skipped: 0, Total: 74
 | State guards | `Blocked → Running`, `Ready → Running`, `Leased → Succeeded` all rejected with actionable errors; terminal states immutable |
 | Validation | empty workflow, duplicate keys, unknown dependency, invalid task key, invalid JSON payload, retry/timeout bounds |
 | Lifecycle | run start/cancel/finalize rules, UTC normalization, one execution per job |
+| EF model | snake_case tables, `uuid[]` edges, string statuses, `(status, lease_expires_at)` index, shadow `xmin` token, cascade deletes |
+| Reaper rules | empty pass, retry requeue, terminal failure, cascade skip, run completion, active leases untouched, vanished runs tolerated |
+| PostgreSQL leasing | one claim per ready job, FIFO, attempt increment, two concurrent workers never receive the same execution |
+| PostgreSQL reaping | expired `Leased`/`Running` recovery, retry budget preserved across a reap, re-claim yields attempt 2, exhausted lease fails the run and skips downstream |
 
 Test-only rehydration (`JobDefinition.Rehydrate`, `WorkflowDefinition.Rehydrate`)
 is `internal` and exposed through `InternalsVisibleTo("Dagforge.Tests")`.
@@ -245,27 +397,55 @@ guards would otherwise prevent — the validator must still catch them.
 
 ---
 
-## 6. Build & run
+## 7. Build & run
 
 ```bash
 export PATH="$HOME/.dotnet:$PATH"
 cd dagforge
 
 dotnet build Dagforge.sln
-dotnet test  Dagforge.sln
+dotnet test  Dagforge.sln          # 89 run, 4 skipped
 ```
 
 Both complete with **0 warnings, 0 errors** (nullable warnings are promoted to
-errors via `Directory.Build.props`).
+errors via `Directory.Build.props`); `dotnet format --verify-no-changes` is
+clean.
+
+### 7.1 Local PostgreSQL
+
+```bash
+createdb dagforge
+export DAGFORGE_CONNECTION="Host=127.0.0.1;Port=5432;Database=dagforge;Username=postgres;Password=postgres"
+
+dotnet tool restore
+dotnet ef database update \
+  --project src/Dagforge.Infrastructure \
+  --startup-project src/Dagforge.Infrastructure
+```
+
+### 7.2 Integration tests
+
+The PostgreSQL tests truncate every table, so point them at a **disposable**
+database:
+
+```bash
+export DAGFORGE_TEST_DB="Host=127.0.0.1;Port=5432;Database=dagforge_test;Username=postgres;Password=postgres"
+dotnet test Dagforge.sln           # 93 run, 0 skipped
+```
+
+Without the variable the four database facts are reported as skipped, which
+keeps the default suite dependency-free.
 
 ---
 
-## 7. Next phase
+## 8. Next phase
 
-1. EF Core 9 + Npgsql mappings (owned collections for `DependencyIds`,
-   `Executions`, UTC converters, optimistic concurrency on `JobExecution`).
-2. Initial migration and repository implementations.
-3. `Dagforge.Contracts` protos + gRPC server/client.
-4. Worker node with lease renewal and log streaming.
-5. SignalR hub, REST endpoints, and a lease-expiry sweeper that calls
-   `RequeueIfLeaseExpired` and then `EvaluateReadyJobs`.
+1. `Dagforge.Contracts` protos + gRPC server/client for lease, heartbeat,
+   completion and log streaming.
+2. `Dagforge.Worker` with lease renewal, cancellation and bounded concurrency.
+3. REST endpoints for definitions, runs, and manual triggers; SignalR hub for
+   live execution logs.
+4. Scheduled runs from `CronSchedule`, plus cancellation sweeping that skips
+   in-flight executions.
+5. Container packaging and an end-to-end compose file (API + N workers + one
+   PostgreSQL).
