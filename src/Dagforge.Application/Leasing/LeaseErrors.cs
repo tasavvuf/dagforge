@@ -10,10 +10,4 @@ public static class LeaseErrors
         Error.Unexpected(
             "lease.candidate-vanished",
             $"Job execution '{jobExecutionId}' was locked for leasing but could no longer be loaded.");
-
-    /// <summary>The reaper could not load a run selected by its own query.</summary>
-    public static Error RunVanished(Guid workflowRunId) =>
-        Error.Unexpected(
-            "lease.run-vanished",
-            $"Workflow run '{workflowRunId}' was selected for lease reaping but could not be loaded.");
 }
