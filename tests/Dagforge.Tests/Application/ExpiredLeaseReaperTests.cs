@@ -113,6 +113,26 @@ public sealed class ExpiredLeaseReaperTests
     }
 
     [Fact]
+    public async Task ReapAsync_IgnoresRunsThatAreNoLongerRunning()
+    {
+        var clock = new ManualTimeProvider(TestWorkflows.Now);
+        var (run, _) = CreateLeasedRun(maxRetries: 1, taskKey: "a");
+        run.Cancel(TestWorkflows.Now).AssertSuccess();
+        var repository = new FakeLeaseReaperRepository([run]);
+        var reaper = CreateReaper(repository, clock);
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+        var report = (await reaper.ReapAsync()).AssertSuccess();
+
+        report.RunsScanned.Should().Be(0);
+        report.HasActivity.Should().BeFalse();
+        run.ExecutionFor("a").Status.Should().Be(
+            JobExecutionStatus.Leased,
+            "cancelled runs must not be requeued behind a terminal run");
+        repository.SaveCount.Should().Be(0);
+    }
+
+    [Fact]
     public async Task ReapAsync_SkipsRunsDeletedBetweenQueryAndLoad()
     {
         var clock = new ManualTimeProvider(TestWorkflows.Now);

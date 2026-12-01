@@ -177,6 +177,33 @@ public sealed class PostgresLeasingIntegrationTests(PostgresFixture fixture)
             .Status.Should().Be(JobExecutionStatus.Skipped);
     }
 
+    [DatabaseFact]
+    public async Task Reaper_IgnoresRunsCancelledAfterTheLeaseExpired()
+    {
+        var clock = new ManualTimeProvider(TestWorkflows.Now);
+        await SeedAndLeaseAsync(clock, maxRetries: 0);
+
+        await using (var db = fixture.CreateContext())
+        {
+            var run = await db.WorkflowRuns
+                .Include(item => item.Executions)
+                .SingleAsync();
+            run.Cancel(TestWorkflows.Now).AssertSuccess();
+            await db.SaveChangesAsync();
+        }
+
+        clock.Advance(LeaseDuration + TimeSpan.FromMinutes(1));
+        await using var reapDb = fixture.CreateContext();
+        var report = (await CreateReaper(reapDb, clock).ReapAsync()).AssertSuccess();
+
+        report.RunsScanned.Should().Be(0);
+        report.ExpiredLeases.Should().Be(0);
+
+        await using var verify = fixture.CreateContext();
+        (await verify.JobExecutions.SingleAsync(item => item.Status == JobExecutionStatus.Leased))
+            .AttemptCount.Should().Be(1);
+    }
+
     private async Task SeedAsync(ManualTimeProvider clock, Action<WorkflowDefinition> configure)
     {
         await fixture.ResetAsync();

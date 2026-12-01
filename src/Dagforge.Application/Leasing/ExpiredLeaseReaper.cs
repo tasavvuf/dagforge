@@ -64,6 +64,13 @@ public sealed class ExpiredLeaseReaper(
                 continue;
             }
 
+            if (run.Status != WorkflowRunStatus.Running)
+            {
+                // Cancelled or otherwise finalized between the scan and the
+                // load. Requeueing would hand work back to a dead run.
+                continue;
+            }
+
             runsScanned++;
             var changed = false;
 

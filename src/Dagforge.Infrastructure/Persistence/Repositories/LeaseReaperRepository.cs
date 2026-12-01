@@ -35,16 +35,19 @@ public sealed class LeaseReaperRepository(DagforgeDbContext dbContext) : ILeaseR
 
         var utcNow = now.ToUniversalTime();
 
-        // The (status, lease_expires_at) composite index serves this scan.
-        return await dbContext.JobExecutions
+        // The (status, lease_expires_at) composite index serves the inner
+        // EXISTS scan; only running runs can be reaped, because the planner
+        // rejects any other run state.
+        return await dbContext.WorkflowRuns
             .AsNoTracking()
-            .Where(execution =>
-                ReclaimableStatuses.Contains(execution.Status)
-                && execution.LeaseExpiresAt != null
-                && execution.LeaseExpiresAt < utcNow)
-            .Select(execution => execution.WorkflowRunId)
-            .Distinct()
-            .OrderBy(runId => runId)
+            .Where(run =>
+                run.Status == WorkflowRunStatus.Running
+                && run.Executions.Any(execution =>
+                    ReclaimableStatuses.Contains(execution.Status)
+                    && execution.LeaseExpiresAt != null
+                    && execution.LeaseExpiresAt < utcNow))
+            .OrderBy(run => run.Id)
+            .Select(run => run.Id)
             .Take(maxRuns)
             .ToListAsync(cancellationToken);
     }

@@ -13,7 +13,7 @@ namespace Dagforge.Application.Leasing;
 public interface ILeaseReaperRepository
 {
     /// <summary>
-    /// Finds runs that currently contain a leased or running execution whose
+    /// Finds running runs that contain a leased or running execution whose
     /// lease expired before <paramref name="now"/>.
     /// </summary>
     /// <param name="now">Current UTC instant.</param>
