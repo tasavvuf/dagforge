@@ -196,6 +196,23 @@ public sealed class JobExecutionStateMachineTests
     }
 
     [Fact]
+    public void RequeueIfLeaseExpired_ReclaimsRunningJobWhoseWorkerDied()
+    {
+        var (_, execution) = SingleJobRun(maxRetries: 1);
+        execution.MarkReady().AssertSuccess();
+        execution.Lease("worker-1", TestWorkflows.Now, TimeSpan.FromMinutes(1)).AssertSuccess();
+        execution.Start(TestWorkflows.Now).AssertSuccess();
+
+        var requeued = execution.RequeueIfLeaseExpired(TestWorkflows.Now.AddMinutes(2)).AssertSuccess();
+
+        requeued.Should().BeTrue();
+        execution.Status.Should().Be(JobExecutionStatus.Ready);
+        execution.AssignedWorkerId.Should().BeNull();
+        execution.LeaseExpiresAt.Should().BeNull();
+        execution.AttemptCount.Should().Be(1, "reaping must not consume another attempt");
+    }
+
+    [Fact]
     public void Skip_IsAllowedFromBlockedAndReadyButNotFromRunning()
     {
         var (_, blocked) = SingleJobRun();

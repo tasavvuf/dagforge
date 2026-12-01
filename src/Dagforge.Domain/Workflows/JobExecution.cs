@@ -306,13 +306,16 @@ public sealed class JobExecution
     /// </summary>
     /// <param name="now">Current UTC instant.</param>
     /// <remarks>
-    /// A crashed worker still consumed an attempt. If attempts remain the job
-    /// returns to <see cref="JobExecutionStatus.Ready"/>; otherwise it becomes
+    /// Both <see cref="JobExecutionStatus.Leased"/> and
+    /// <see cref="JobExecutionStatus.Running"/> are reclaimable: a worker can
+    /// die after acknowledging the job but before reporting a result. A crashed
+    /// worker still consumed an attempt, so if attempts remain the job returns
+    /// to <see cref="JobExecutionStatus.Ready"/>; otherwise it becomes
     /// <see cref="JobExecutionStatus.Failed"/> so the planner can cascade skips.
     /// </remarks>
     public Result<bool> RequeueIfLeaseExpired(DateTimeOffset now)
     {
-        if (Status != JobExecutionStatus.Leased)
+        if (Status is not (JobExecutionStatus.Leased or JobExecutionStatus.Running))
         {
             return Result.Success(false);
         }
