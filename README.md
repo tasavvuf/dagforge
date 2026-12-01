@@ -335,7 +335,8 @@ are unit-tested without a database. Two important invariants:
   shorten every retry budget by one.
 
 A run that has a failed execution finalizes as `Failed`; jobs blocked behind
-it become `Skipped` in the same pass.
+it become `Skipped` in the same pass. Runs that are no longer `Running` are
+ignored, so a cancelled run can never be resurrected by a stale lease.
 
 ### 5.4 Composition
 
@@ -359,20 +360,20 @@ planner.EvaluateReadyJobs(run);
 
 ---
 
-## 6. Test coverage (74 Phase 1 tests + 19 Phase 2 tests)
+## 6. Test coverage (74 Phase 1 tests + 21 Phase 2 tests)
 
 
 `dotnet test` result (no database required):
 
 ```
-Passed! - Failed: 0, Passed: 89, Skipped: 4, Total: 93
+Passed! - Failed: 0, Passed: 90, Skipped: 5, Total: 95
 ```
 
 With `DAGFORGE_TEST_DB` pointing at a disposable PostgreSQL database, the four
 integration tests also run:
 
 ```
-Passed! - Failed: 0, Passed: 93, Skipped: 0, Total: 93
+Passed! - Failed: 0, Passed: 95, Skipped: 0, Total: 95
 ```
 
 | Area | Proven behaviour |
@@ -404,7 +405,7 @@ export PATH="$HOME/.dotnet:$PATH"
 cd dagforge
 
 dotnet build Dagforge.sln
-dotnet test  Dagforge.sln          # 89 run, 4 skipped
+dotnet test  Dagforge.sln          # 90 run, 5 skipped
 ```
 
 Both complete with **0 warnings, 0 errors** (nullable warnings are promoted to
@@ -430,7 +431,7 @@ database:
 
 ```bash
 export DAGFORGE_TEST_DB="Host=127.0.0.1;Port=5432;Database=dagforge_test;Username=postgres;Password=postgres"
-dotnet test Dagforge.sln           # 93 run, 0 skipped
+dotnet test Dagforge.sln           # 95 run, 0 skipped
 ```
 
 Without the variable the four database facts are reported as skipped, which
