@@ -1,5 +1,6 @@
 using Dagforge.Application;
 using Dagforge.Application.Leasing;
+using Dagforge.Application.Workers;
 using Dagforge.Infrastructure.BackgroundServices;
 using Dagforge.Infrastructure.Persistence;
 using Dagforge.Infrastructure.Persistence.Repositories;
@@ -34,6 +35,7 @@ public static class InfrastructureServiceCollectionExtensions
 
         services.TryAddScoped<IJobLeaseRepository, JobLeaseRepository>();
         services.TryAddScoped<ILeaseReaperRepository, LeaseReaperRepository>();
+        services.TryAddScoped<IJobExecutionRepository, JobExecutionRepository>();
 
         services.AddHostedService<LeaseExpirationReaperService>();
 
