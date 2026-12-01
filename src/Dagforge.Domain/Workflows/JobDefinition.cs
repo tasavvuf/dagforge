@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Dagforge.Domain.Primitives;
@@ -33,11 +32,12 @@ public sealed class JobDefinition
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(200));
 
-    private readonly List<Guid> _dependencyIds = [];
-    private readonly ReadOnlyCollection<Guid> _dependencyIdsView;
+    private List<Guid> _dependencyIds = [];
 
     /// <summary>Parameterless constructor reserved for EF Core materialization.</summary>
-    private JobDefinition() => _dependencyIdsView = _dependencyIds.AsReadOnly();
+    private JobDefinition()
+    {
+    }
 
     private JobDefinition(
         Guid id,
@@ -78,7 +78,7 @@ public sealed class JobDefinition
     /// Identifiers of parent jobs. An empty set marks a root job, which is
     /// immediately eligible once the run starts.
     /// </summary>
-    public IReadOnlyCollection<Guid> DependencyIds => _dependencyIdsView;
+    public IReadOnlyCollection<Guid> DependencyIds => _dependencyIds;
 
     /// <summary>
     /// Creates a validated job definition.
