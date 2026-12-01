@@ -110,6 +110,21 @@ public static class DomainErrors
                 "execution.lease.expired",
                 $"Job execution '{executionId}' cannot start because its lease has expired; requeue it first.");
 
+        public static Error LeaseNotOwned(Guid executionId, string workerId) =>
+            Error.Conflict(
+                "execution.lease.not-owner",
+                $"Job execution '{executionId}' is not leased to worker '{workerId}'.");
+
+        public static Error LeaseNotRenewable(Guid executionId, JobExecutionStatus status) =>
+            Error.Conflict(
+                "execution.lease.not-renewable",
+                $"Job execution '{executionId}' is '{status}'; only leased or running jobs can renew a lease.");
+
+        public static Error LogAfterCompletion(Guid executionId, JobExecutionStatus status) =>
+            Error.Conflict(
+                "execution.log.after-completion",
+                $"Job execution '{executionId}' is '{status}' and no longer accepts logs.");
+
         public static Error FailureReasonRequired() =>
             Error.Validation("execution.failure.reason", "A failure reason is required.");
 

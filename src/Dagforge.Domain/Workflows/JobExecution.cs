@@ -205,6 +205,68 @@ public sealed class JobExecution
         return Result.Success();
     }
 
+    /// <summary>
+    /// Acknowledges a leased job on behalf of a specific worker, then starts it.
+    /// </summary>
+    /// <param name="workerId">Worker that holds the lease.</param>
+    /// <param name="now">Current UTC instant; must be before the lease expiry.</param>
+    /// <remarks>
+    /// Rejects the transition when the lease belongs to another worker, so a
+    /// misrouted or spoofed completion cannot hijack someone else's job.
+    /// </remarks>
+    public Result Start(string? workerId, DateTimeOffset now)
+    {
+        var ownership = EnsureLeaseOwner(workerId);
+        return ownership.IsFailure ? ownership : Start(now);
+    }
+
+    /// <summary>
+    /// Extends the lease of a job that is still running. Heartbeats call this so
+    /// long tasks keep ownership without changing state.
+    /// </summary>
+    /// <param name="workerId">Worker that holds the lease.</param>
+    /// <param name="now">Current UTC instant.</param>
+    /// <param name="leaseDuration">New lease duration (1-3600 seconds).</param>
+    /// <remarks>
+    /// The expiry never moves backwards: a short renewal cannot shorten a lease
+    /// that already extends further into the future. An already expired lease is
+    /// rejected so the reaper, not the worker, decides whether to retry.
+    /// </remarks>
+    public Result RenewLease(string? workerId, DateTimeOffset now, TimeSpan leaseDuration)
+    {
+        var ownership = EnsureLeaseOwner(workerId);
+        if (ownership.IsFailure)
+        {
+            return ownership;
+        }
+
+        if (Status is not (JobExecutionStatus.Leased or JobExecutionStatus.Running))
+        {
+            return Result.Failure(DomainErrors.Execution.LeaseNotRenewable(Id, Status));
+        }
+
+        if (leaseDuration < TimeSpan.FromSeconds(MinLeaseSeconds)
+            || leaseDuration > TimeSpan.FromSeconds(MaxLeaseSeconds))
+        {
+            return Result.Failure(
+                DomainErrors.Execution.LeaseDurationOutOfRange(MinLeaseSeconds, MaxLeaseSeconds));
+        }
+
+        var utcNow = now.ToUniversalTime();
+        if (LeaseExpiresAt is not { } currentExpiry || currentExpiry <= utcNow)
+        {
+            return Result.Failure(DomainErrors.Execution.LeaseExpired(Id));
+        }
+
+        var proposedExpiry = utcNow.Add(leaseDuration);
+        if (proposedExpiry > currentExpiry)
+        {
+            LeaseExpiresAt = proposedExpiry;
+        }
+
+        return Result.Success();
+    }
+
     /// <summary>Marks a running job as successfully completed.</summary>
     /// <param name="now">Current UTC instant.</param>
     public Result Complete(DateTimeOffset now)
@@ -220,6 +282,17 @@ public sealed class JobExecution
         ClearLease();
         AppendLogInternal($"[{CompletedAt:O}] attempt {AttemptCount} succeeded.");
         return Result.Success();
+    }
+
+    /// <summary>
+    /// Marks a running job as successfully completed on behalf of its worker.
+    /// </summary>
+    /// <param name="workerId">Worker that holds the lease.</param>
+    /// <param name="now">Current UTC instant.</param>
+    public Result Complete(string? workerId, DateTimeOffset now)
+    {
+        var ownership = EnsureLeaseOwner(workerId);
+        return ownership.IsFailure ? ownership : Complete(now);
     }
 
     /// <summary>
@@ -269,6 +342,18 @@ public sealed class JobExecution
         }
 
         return Result.Success();
+    }
+
+    /// <summary>
+    /// Records a failed attempt on behalf of the worker holding the lease.
+    /// </summary>
+    /// <param name="workerId">Worker that holds the lease.</param>
+    /// <param name="reason">Failure reason.</param>
+    /// <param name="now">Current UTC instant.</param>
+    public Result Fail(string? workerId, string? reason, DateTimeOffset now)
+    {
+        var ownership = EnsureLeaseOwner(workerId);
+        return ownership.IsFailure ? ownership : Fail(reason, now);
     }
 
     /// <summary>
@@ -366,6 +451,54 @@ public sealed class JobExecution
         }
 
         AppendLogInternal(chunk);
+        return Result.Success();
+    }
+
+    /// <summary>
+    /// Appends worker output after verifying that the caller still owns the
+    /// lease and that the job has not finished.
+    /// </summary>
+    /// <param name="workerId">Worker that holds the lease.</param>
+    /// <param name="chunk">Log text. A newline is appended automatically.</param>
+    public Result AppendLogForWorker(string? workerId, string? chunk)
+    {
+        var ownership = EnsureLeaseOwner(workerId);
+        if (ownership.IsFailure)
+        {
+            return ownership;
+        }
+
+        if (IsTerminal)
+        {
+            return Result.Failure(DomainErrors.Execution.LogAfterCompletion(Id, Status));
+        }
+
+        return AppendLog(chunk);
+    }
+
+    private Result EnsureLeaseOwner(string? workerId)
+    {
+        if (string.IsNullOrWhiteSpace(workerId))
+        {
+            return Result.Failure(DomainErrors.Execution.WorkerRequired());
+        }
+
+        var trimmedWorkerId = workerId.Trim();
+        if (trimmedWorkerId.Length > MaxWorkerIdLength)
+        {
+            return Result.Failure(DomainErrors.Execution.WorkerTooLong(MaxWorkerIdLength));
+        }
+
+        if (AssignedWorkerId is null)
+        {
+            return Result.Failure(DomainErrors.Execution.NotLeased(Id, Status));
+        }
+
+        if (!string.Equals(AssignedWorkerId, trimmedWorkerId, StringComparison.Ordinal))
+        {
+            return Result.Failure(DomainErrors.Execution.LeaseNotOwned(Id, trimmedWorkerId));
+        }
+
         return Result.Success();
     }
 

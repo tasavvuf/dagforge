@@ -233,6 +233,92 @@ public sealed class JobExecutionStateMachineTests
     }
 
     [Fact]
+    public void RenewLease_ExtendsExpiryForTheOwningWorker()
+    {
+        var (_, execution) = SingleJobRun();
+        execution.MarkReady().AssertSuccess();
+        execution.Lease("worker-1", TestWorkflows.Now, TimeSpan.FromMinutes(1)).AssertSuccess();
+
+        execution.RenewLease("worker-1", TestWorkflows.Now.AddSeconds(30), TimeSpan.FromMinutes(2))
+            .AssertSuccess();
+
+        execution.Status.Should().Be(JobExecutionStatus.Leased);
+        execution.AssignedWorkerId.Should().Be("worker-1");
+        execution.LeaseExpiresAt.Should().Be(TestWorkflows.Now.AddSeconds(30).AddMinutes(2));
+        execution.AttemptCount.Should().Be(1, "heartbeats do not consume attempts");
+    }
+
+    [Fact]
+    public void RenewLease_ShorterDuration_NeverShortensTheCurrentLease()
+    {
+        var (_, execution) = SingleJobRun();
+        execution.MarkReady().AssertSuccess();
+        execution.Lease("worker-1", TestWorkflows.Now, TimeSpan.FromMinutes(5)).AssertSuccess();
+        var originalExpiry = execution.LeaseExpiresAt;
+
+        execution.RenewLease("worker-1", TestWorkflows.Now.AddMinutes(1), TimeSpan.FromSeconds(30))
+            .AssertSuccess();
+
+        execution.LeaseExpiresAt.Should().Be(originalExpiry);
+    }
+
+    [Fact]
+    public void RenewLease_ByAnotherWorker_IsRejected()
+    {
+        var (_, execution) = SingleJobRun();
+        execution.MarkReady().AssertSuccess();
+        execution.Lease("worker-1", TestWorkflows.Now, TestWorkflows.DefaultLease).AssertSuccess();
+
+        var error = execution.RenewLease("worker-2", TestWorkflows.Now, TestWorkflows.DefaultLease)
+            .AssertFailure();
+
+        error.Code.Should().Be("execution.lease.not-owner");
+        execution.AssignedWorkerId.Should().Be("worker-1");
+    }
+
+    [Fact]
+    public void RenewLease_AfterExpiry_IsRejected()
+    {
+        var (_, execution) = SingleJobRun();
+        execution.MarkReady().AssertSuccess();
+        execution.Lease("worker-1", TestWorkflows.Now, TimeSpan.FromMinutes(1)).AssertSuccess();
+
+        var error = execution.RenewLease(
+                "worker-1",
+                TestWorkflows.Now.AddMinutes(2),
+                TestWorkflows.DefaultLease)
+            .AssertFailure();
+
+        error.Code.Should().Be("execution.lease.expired");
+    }
+
+    [Fact]
+    public void Complete_ByAnotherWorker_IsRejected()
+    {
+        var (_, execution) = SingleJobRun();
+        execution.MarkReady().AssertSuccess();
+        execution.Lease("worker-1", TestWorkflows.Now, TestWorkflows.DefaultLease).AssertSuccess();
+        execution.Start("worker-1", TestWorkflows.Now).AssertSuccess();
+
+        execution.Complete("worker-2", TestWorkflows.Now).AssertFailure()
+            .Code.Should().Be("execution.lease.not-owner");
+        execution.Status.Should().Be(JobExecutionStatus.Running);
+    }
+
+    [Fact]
+    public void AppendLogForWorker_RejectsForeignWorker()
+    {
+        var (_, execution) = SingleJobRun();
+        execution.MarkReady().AssertSuccess();
+        execution.Lease("worker-1", TestWorkflows.Now, TestWorkflows.DefaultLease).AssertSuccess();
+
+        execution.AppendLogForWorker("worker-1", "owned").AssertSuccess();
+        execution.AppendLogForWorker("worker-2", "stolen").AssertFailure()
+            .Code.Should().Be("execution.lease.not-owner");
+        execution.Logs.Should().Be("owned");
+    }
+
+    [Fact]
     public void AppendLog_AccumulatesWorkerOutput()
     {
         var (_, execution) = SingleJobRun();
