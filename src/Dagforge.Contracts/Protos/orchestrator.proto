@@ -1,0 +1,103 @@
+syntax = "proto3";
+
+package dagforge.orchestrator.v1;
+
+option csharp_namespace = "Dagforge.Contracts";
+
+import "google/protobuf/timestamp.proto";
+
+// Worker-facing control plane. All identifiers are UUID strings.
+service OrchestratorService {
+  // Claims the oldest ready execution for a worker. Returns has_work = false
+  // when the queue is empty; the worker should retry after poll_after_ms.
+  rpc RequestWork (WorkerPollRequest) returns (WorkAssignmentResponse);
+
+  // Extends the lease of a long-running job. Must be sent by the worker that
+  // owns the lease, and before the current lease expires.
+  rpc SendHeartbeat (HeartbeatRequest) returns (HeartbeatResponse);
+
+  // Client-streaming stdout/stderr. The server appends each chunk to the
+  // execution log and broadcasts it to the SignalR group of the run.
+  rpc StreamLogs (stream LogChunk) returns (LogAck);
+
+  // Reports the terminal result of an attempt. On success the server unlocks
+  // downstream DAG nodes; on terminal failure it cascade-skips them.
+  rpc ReportCompletion (JobResultRequest) returns (JobResultResponse);
+}
+
+message WorkerPollRequest {
+  string worker_id = 1;
+  // Requested lease length. 0 lets the server use its default (60s).
+  int32 lease_seconds = 2;
+}
+
+message WorkAssignmentResponse {
+  bool has_work = 1;
+  WorkAssignment assignment = 2;
+  // Suggested delay before the next poll when has_work is false.
+  int32 poll_after_ms = 3;
+}
+
+message WorkAssignment {
+  string job_execution_id = 1;
+  string workflow_run_id = 2;
+  string job_definition_id = 3;
+  string task_key = 4;
+  // Opaque JSON object from the job definition. The worker decides how to run
+  // it; Dagforge only schedules it.
+  string command_payload = 5;
+  int32 timeout_seconds = 6;
+  int32 attempt_count = 7;
+  google.protobuf.Timestamp lease_expires_at = 8;
+}
+
+message HeartbeatRequest {
+  string worker_id = 1;
+  string job_execution_id = 2;
+  // Requested extension from now. 0 lets the server use its default (60s).
+  int32 lease_seconds = 3;
+}
+
+message HeartbeatResponse {
+  bool accepted = 1;
+  google.protobuf.Timestamp lease_expires_at = 2;
+  string message = 3;
+}
+
+message LogChunk {
+  string worker_id = 1;
+  string job_execution_id = 2;
+  // Redundant with the server lookup, but lets the API route the chunk to the
+  // SignalR group without an extra query.
+  string workflow_run_id = 3;
+  string content = 4;
+  bool is_stderr = 5;
+  google.protobuf.Timestamp emitted_at = 6;
+}
+
+message LogAck {
+  int32 chunks_received = 1;
+  int64 bytes_received = 2;
+}
+
+message JobResultRequest {
+  string worker_id = 1;
+  string job_execution_id = 2;
+  bool succeeded = 3;
+  int32 exit_code = 4;
+  string error_message = 5;
+  // Optional final output chunk; appended before the job is finalized.
+  string final_output = 6;
+}
+
+message JobResultResponse {
+  bool accepted = 1;
+  // Execution status after the transition: Succeeded, Failed, or Ready when a
+  // retry remains.
+  string status = 2;
+  // Run status after planning: Running, Succeeded, or Failed.
+  string workflow_run_status = 3;
+  repeated string unlocked_task_keys = 4;
+  repeated string skipped_task_keys = 5;
+  string message = 6;
+}
