@@ -474,19 +474,19 @@ simulates them so the orchestration path can be exercised safely:
 
 ---
 
-## 7. Test coverage (74 Phase 1 + 21 Phase 2 + 30 Phase 3 tests)
+## 7. Test coverage (74 Phase 1 + 21 Phase 2 + 32 Phase 3 tests)
 
 `dotnet test` result (no database required):
 
 ```
-Passed! - Failed: 0, Passed: 118, Skipped: 7, Total: 125
+Passed! - Failed: 0, Passed: 119, Skipped: 8, Total: 127
 ```
 
 With `DAGFORGE_TEST_DB` pointing at a disposable PostgreSQL database, the
-seven integration tests also run:
+eight integration tests also run:
 
 ```
-Passed! - Failed: 0, Passed: 125, Skipped: 0, Total: 125
+Passed! - Failed: 0, Passed: 127, Skipped: 0, Total: 127
 ```
 
 | Area | Proven behaviour |
@@ -506,6 +506,7 @@ Passed! - Failed: 0, Passed: 125, Skipped: 0, Total: 125
 | Heartbeats | owner-only renewal, monotonic expiry, expired lease rejected, attempts not consumed, foreign worker cannot log or complete |
 | Worker callbacks | log append, completion unlocks downstream, run finalizes with the last job, unknown execution is `NotFound` |
 | Advisory lock | parallel log chunks for one execution all persist; a completion under lock advances the DAG atomically |
+| Callback rollback | completing a cancelled run is rejected and leaves lease, logs and completion timestamp untouched |
 | Worker simulation | legacy payload defaults, explicit duration/failure rate, malformed JSON fallback, clamping, failure threshold |
 | Worker options | heartbeat must be shorter than the lease, positive concurrency, non-blank orchestrator address |
 
@@ -523,7 +524,7 @@ export PATH="$HOME/.dotnet:$PATH"
 cd dagforge
 
 dotnet build Dagforge.sln -c Release
-dotnet test  Dagforge.sln -c Release   # 118 run, 7 skipped without a database
+dotnet test  Dagforge.sln -c Release   # 119 run, 8 skipped without a database
 ```
 
 Both complete with **0 warnings, 0 errors** (nullable warnings are promoted to
@@ -592,10 +593,10 @@ database — the safest option is a separate Neon branch:
 ```bash
 neon branches create --name test
 export DAGFORGE_TEST_DB="postgresql://user:password@ep-yyyy-pooler.c-2.<region>.aws.neon.tech/dagforge?sslmode=require&channel_binding=require"
-dotnet test Dagforge.sln           # 125 run, 0 skipped
+dotnet test Dagforge.sln           # 127 run, 0 skipped
 ```
 
-Without the variable the seven database facts are reported as skipped, which
+Without the variable the eight database facts are reported as skipped, which
 keeps the default suite dependency-free.
 
 ---
