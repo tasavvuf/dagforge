@@ -7,12 +7,12 @@ Dagforge turns a declarative job graph into a lease-based, retry-aware execution
 plan and is designed to expose the same domain engine to a REST API, a gRPC
 worker fleet, and real-time log consumers.
 
-> **Status: Phase 2 in progress.**
-> Phase 1 (domain model, DAG algorithms, execution planner) is complete.
-> Phase 2 currently ships EF Core 9/PostgreSQL persistence, atomic job leasing
-> with `FOR UPDATE SKIP LOCKED`, and a 5-second lease-expiry reaper.
-> gRPC, the Worker node, SignalR, the REST API, and the ASP.NET host remain
-> deferred to later phases.
+> **Status: Phase 3 complete.**
+> Phase 1 (domain model, DAG algorithms, execution planner) and Phase 2
+> (EF Core 9/PostgreSQL persistence, atomic leasing, lease-expiry reaper) are
+> done. Phase 3 ships the gRPC worker control plane, a SignalR live-log hub,
+> and a concurrent worker node. The database runs on Neon, or on any
+> PostgreSQL 16+ instance. REST endpoints and cron scheduling are next.
 
 ---
 
@@ -24,8 +24,10 @@ dagforge/
 ├── Directory.Build.props          # strict nullable, net9.0, XML docs
 ├── global.json                    # SDK pin (9.0.100+, latest feature band)
 ├── .editorconfig
+├── scripts/
+│   └── seed-demo.sql              # diamond DAG with one flaky job
 ├── src/
-│   ├── Dagforge.Domain/       # zero NuGet dependencies
+│   ├── Dagforge.Domain/           # zero NuGet dependencies
 │   │   ├── Primitives/
 │   │   │   ├── Error.cs           # ErrorType + immutable Error record
 │   │   │   └── Result.cs          # Result / Result<T> (no control-flow throws)
@@ -33,47 +35,47 @@ dagforge/
 │   │       ├── WorkflowDefinition.cs
 │   │       ├── JobDefinition.cs
 │   │       ├── WorkflowRun.cs
-│   │       ├── JobExecution.cs    # lease + retry state machine
+│   │       ├── JobExecution.cs    # lease, heartbeat + retry state machine
 │   │       ├── WorkflowStatuses.cs
 │   │       └── DomainErrors.cs
 │   ├── Dagforge.Application/
-│   │   ├── Dag/
-│   │   │   ├── IDagValidationService.cs
-│   │   │   ├── DagValidationService.cs   # Kahn + 3-colour DFS
-│   │   │   ├── DagValidationReport.cs
-│   │   │   └── DagErrors.cs
-│   │   ├── Execution/
-│   │   │   ├── IWorkflowExecutionPlanner.cs
-│   │   │   ├── WorkflowExecutionPlanner.cs # EvaluateReadyJobs
-│   │   │   └── ExecutionEvaluation.cs
-│   │   └── Leasing/
-│   │       ├── IJobLeaseRepository.cs      # atomic claim port
-│   │       ├── JobLease.cs
-│   │       ├── ILeaseReaperRepository.cs
-│   │       ├── ExpiredLeaseReaper.cs       # retry/fail/cascade rules
-│   │       └── LeaseReapReport.cs
+│   │   ├── Dag/                   # Kahn + 3-colour DFS
+│   │   ├── Execution/             # WorkflowExecutionPlanner
+│   │   ├── Leasing/               # atomic claim + reaper use cases
+│   │   └── Workers/               # JobLifecycleService (heartbeat/log/result)
 │   ├── Dagforge.Infrastructure/
 │   │   ├── Persistence/
 │   │   │   ├── DagforgeDbContext.cs
 │   │   │   ├── DagforgeDbContextFactory.cs
-│   │   │   ├── Configurations/            # Fluent API, snake_case schema
-│   │   │   ├── Migrations/                # InitialCreate
+│   │   │   ├── PostgresConnectionString.cs # key/value or postgresql:// URL
+│   │   │   ├── Configurations/             # Fluent API, snake_case schema
+│   │   │   ├── Migrations/                 # InitialCreate
 │   │   │   └── Repositories/
 │   │   │       ├── JobLeaseRepository.cs   # FOR UPDATE SKIP LOCKED
-│   │   │       └── LeaseReaperRepository.cs
+│   │   │       ├── LeaseReaperRepository.cs
+│   │   │       └── JobExecutionRepository.cs # advisory-locked callbacks
 │   │   ├── BackgroundServices/
 │   │   │   └── LeaseExpirationReaperService.cs
 │   │   └── InfrastructureServiceCollectionExtensions.cs
+│   ├── Dagforge.Contracts/        # orchestrator.proto → server + client stubs
+│   ├── Dagforge.Api/              # ASP.NET Core host (gRPC + SignalR)
+│   │   ├── Grpc/OrchestratorGrpcService.cs
+│   │   ├── Hubs/ExecutionHub.cs
+│   │   └── Realtime/ExecutionLogEvent.cs
+│   └── Dagforge.Worker/           # concurrent worker console host
+│       ├── WorkerNodeService.cs
+│       ├── WorkerOptions.cs
+│       ├── Execution/JobExecutionRunner.cs
+│       ├── Logging/LogStreamSession.cs
+│       └── Simulation/JobSimulationPlan.cs
 └── tests/
-    └── Dagforge.Tests/           # xUnit + FluentAssertions 6.12.2
+    └── Dagforge.Tests/            # xUnit + FluentAssertions 6.12.2
         ├── Application/
         ├── Domain/
         ├── Infrastructure/        # model + PostgreSQL integration tests
+        ├── Worker/                # payload parsing + option validation
         └── Support/
 ```
-
-Phase 3 adds `src/Dagforge.Api`, `src/Dagforge.Worker`, and
-`src/Dagforge.Contracts` (protos, gRPC, SignalR).
 
 ---
 
@@ -147,25 +149,31 @@ dotnet ef database update \
   --startup-project src/Dagforge.Infrastructure
 ```
 
-### 2.4 Phase 3 commands (not executed yet)
+### 2.4 Phase 3 commands (already executed)
 
 ```bash
-dotnet new webapi  -n Dagforge.Api     -o src/Dagforge.Api     -f net9.0 --use-controllers
-dotnet new worker  -n Dagforge.Worker  -o src/Dagforge.Worker  -f net9.0
+dotnet new web     -n Dagforge.Api       -o src/Dagforge.Api       -f net9.0
+dotnet new worker  -n Dagforge.Worker    -o src/Dagforge.Worker    -f net9.0
 dotnet new classlib -n Dagforge.Contracts -o src/Dagforge.Contracts -f net9.0
 
 dotnet sln add src/Dagforge.Api src/Dagforge.Worker src/Dagforge.Contracts
 
-dotnet add src/Dagforge.Api reference src/Dagforge.Application src/Dagforge.Infrastructure src/Dagforge.Contracts
-dotnet add src/Dagforge.Worker reference src/Dagforge.Contracts
+dotnet add src/Dagforge.Api reference \
+  src/Dagforge.Application src/Dagforge.Infrastructure src/Dagforge.Contracts
+dotnet add src/Dagforge.Worker    reference src/Dagforge.Contracts
+dotnet add tests/Dagforge.Tests   reference src/Dagforge.Worker
 
-dotnet add src/Dagforge.Api package Grpc.AspNetCore --version 2.*
-dotnet add src/Dagforge.Worker package Grpc.Net.Client --version 2.*
-dotnet add src/Dagforge.Contracts package Grpc.Tools --version 2.*
+dotnet add src/Dagforge.Api package Grpc.AspNetCore --version 2.66.0
+dotnet add src/Dagforge.Api package Grpc.AspNetCore.Server.Reflection --version 2.66.0
+dotnet add src/Dagforge.Worker package Grpc.Net.Client --version 2.66.0
+dotnet add src/Dagforge.Contracts package Google.Protobuf --version 3.28.3
+dotnet add src/Dagforge.Contracts package Grpc.Core.Api --version 2.66.0
+dotnet add src/Dagforge.Contracts package Grpc.Tools --version 2.66.0
 ```
 
-`Dagforge.Contracts` is a proto-only project; its `.csproj` will carry
-`<Protobuf Include="Protos/**/*.proto" GrpcServices="Both" />`.
+`Dagforge.Contracts` is a proto-only project; its `.csproj` carries
+`<Protobuf Include="Protos\orchestrator.proto" GrpcServices="Both" />`, so the
+same file generates the server base class and the client stub.
 
 ---
 
@@ -360,20 +368,125 @@ planner.EvaluateReadyJobs(run);
 
 ---
 
-## 6. Test coverage (74 Phase 1 tests + 21 Phase 2 tests)
+## 6. Worker control plane (Phase 3)
 
+### 6.1 Protocol surface
+
+`Protos/orchestrator.proto` defines four RPCs, all keyed by UUID strings:
+
+| RPC | Shape | Purpose |
+|---|---|---|
+| `RequestWork` | unary | claim the oldest ready execution, or report an empty queue |
+| `SendHeartbeat` | unary | extend the lease of a job the caller owns |
+| `StreamLogs` | client streaming | append stdout/stderr chunks as they are produced |
+| `ReportCompletion` | unary | finish the attempt and advance the DAG |
+
+The assignment carries everything needed to run without another database
+round-trip: task key, command payload, timeout, attempt number and current
+lease expiry. Domain failures are translated centrally:
+`Validation → InvalidArgument`, `NotFound → NotFound`,
+`Conflict → FailedPrecondition`, `Forbidden → PermissionDenied`.
+
+### 6.2 Claim → execute → complete
+
+```text
+worker                                    control plane
+  │ RequestWork(workerId, leaseSeconds) ───────►│
+  │                                            │ SELECT … FOR UPDATE SKIP LOCKED
+  │                                            │ JobExecution.Lease()  (attempt++)
+  │◄──────────── assignment + lease_expires_at │
+  │                                            │
+  │ simulate task ── StreamLogs(chunk) ───────►│ append log, broadcast to run group
+  │               ── SendHeartbeat ───────────►│ RenewLease (monotonic expiry)
+  │                                            │
+  │ ReportCompletion(succeeded, exitCode) ────►│ Complete/Fail → EvaluateReadyJobs
+  │                                            │ TryComplete → unlock/skip downstream
+  │◄──────── status, run status, unlocked ─────│
+```
+
+`ReportCompletion` is the only callback that mutates the graph. On success it
+runs the planner in the same transaction, so downstream jobs become `Ready`
+immediately; the response lists their task keys. On a failure with retry budget
+left the execution returns to `Ready`; on a terminal failure the planner
+cascade-skips dependents and the run finalizes as `Failed`.
+
+### 6.3 Ownership, heartbeats and lease loss
+
+`JobExecution.RenewLease(workerId, now, duration)` only succeeds when the
+execution is still `Leased`/`Running`, the caller owns the lease, and the lease
+has not already expired. The expiry is monotonic: a shorter renewal never
+shrinks a lease that already extends further.
+
+The worker renews every 5 seconds against a 60-second lease. A rejected
+heartbeat (ownership lost, expired, job already terminal) cancels the local
+attempt instead of reporting into a lease the worker no longer holds. The
+reaper then requeues the job, or fails it when the retry budget is exhausted.
+Cancelling the heartbeat loop during normal completion is not treated as lease
+loss.
+
+### 6.4 Log streaming and SignalR
+
+Each attempt opens one client-streaming call. A gRPC request stream forbids
+concurrent writes, so `LogStreamSession` serializes chunks with a semaphore and
+degrades to "logs dropped" if the stream breaks; the result is still reported
+over the unary call.
+
+The API appends every chunk under the execution's advisory lock and publishes
+`ExecutionLog` to the SignalR group `run:{workflowRunId}`. Browsers join with
+`JoinRun(runId)` on `/hubs/executions`; completion publishes `JobCompleted`.
+A run therefore streams only its own output to its own subscribers.
+
+### 6.5 Callback serialization
+
+Heartbeats, log chunks and completion for the same job may arrive on different
+gRPC connections. `JobExecutionRepository.ExecuteWithExecutionLockAsync` wraps
+each callback in a transaction and takes
+`pg_advisory_xact_lock(hashtextextended(execution_id, 0))`. Callbacks for one
+execution apply in order and cannot trip the `xmin` optimistic-concurrency
+token; callbacks for different executions still run in parallel. The lock is
+released automatically when the transaction commits or rolls back.
+
+### 6.6 Concurrency and simulation
+
+`WorkerNodeService` acquires a semaphore permit **before** polling, so a worker
+never claims work it cannot run; the permit is released by the job task itself.
+With `MaxConcurrentTasks = 4`, one worker runs up to four jobs and stops
+polling while all slots are busy. Multiple worker processes can share the queue
+safely thanks to `SKIP LOCKED`.
+
+The worker intentionally does not execute shell commands or call webhooks. It
+simulates them so the orchestration path can be exercised safely:
+
+```json
+{
+  "type": "shell",
+  "command": "dotnet test",
+  "duration_seconds": 6,
+  "failure_rate": 0.2
+}
+```
+
+* `type` — `shell` (default), `webhook`, or `noop`; only affects log output.
+* `duration_seconds` — simulated wall clock (default 3 s, capped at 1 h).
+* `failure_rate` — probability in `[0,1]` that the attempt fails.
+* Unknown keys are ignored and legacy `{"command":"echo ok"}` payloads keep
+  working.
+
+---
+
+## 7. Test coverage (74 Phase 1 + 21 Phase 2 + 30 Phase 3 tests)
 
 `dotnet test` result (no database required):
 
 ```
-Passed! - Failed: 0, Passed: 90, Skipped: 5, Total: 95
+Passed! - Failed: 0, Passed: 118, Skipped: 7, Total: 125
 ```
 
-With `DAGFORGE_TEST_DB` pointing at a disposable PostgreSQL database, the four
-integration tests also run:
+With `DAGFORGE_TEST_DB` pointing at a disposable PostgreSQL database, the
+seven integration tests also run:
 
 ```
-Passed! - Failed: 0, Passed: 95, Skipped: 0, Total: 95
+Passed! - Failed: 0, Passed: 125, Skipped: 0, Total: 125
 ```
 
 | Area | Proven behaviour |
@@ -390,6 +503,11 @@ Passed! - Failed: 0, Passed: 95, Skipped: 0, Total: 95
 | Reaper rules | empty pass, retry requeue, terminal failure, cascade skip, run completion, active leases untouched, vanished runs tolerated |
 | PostgreSQL leasing | one claim per ready job, FIFO, attempt increment, two concurrent workers never receive the same execution |
 | PostgreSQL reaping | expired `Leased`/`Running` recovery, retry budget preserved across a reap, re-claim yields attempt 2, exhausted lease fails the run and skips downstream |
+| Heartbeats | owner-only renewal, monotonic expiry, expired lease rejected, attempts not consumed, foreign worker cannot log or complete |
+| Worker callbacks | log append, completion unlocks downstream, run finalizes with the last job, unknown execution is `NotFound` |
+| Advisory lock | parallel log chunks for one execution all persist; a completion under lock advances the DAG atomically |
+| Worker simulation | legacy payload defaults, explicit duration/failure rate, malformed JSON fallback, clamping, failure threshold |
+| Worker options | heartbeat must be shorter than the lease, positive concurrency, non-blank orchestrator address |
 
 Test-only rehydration (`JobDefinition.Rehydrate`, `WorkflowDefinition.Rehydrate`)
 is `internal` and exposed through `InternalsVisibleTo("Dagforge.Tests")`.
@@ -398,25 +516,27 @@ guards would otherwise prevent — the validator must still catch them.
 
 ---
 
-## 7. Build & run
+## 8. Build & run
 
 ```bash
 export PATH="$HOME/.dotnet:$PATH"
 cd dagforge
 
-dotnet build Dagforge.sln
-dotnet test  Dagforge.sln          # 90 run, 5 skipped
+dotnet build Dagforge.sln -c Release
+dotnet test  Dagforge.sln -c Release   # 118 run, 7 skipped without a database
 ```
 
 Both complete with **0 warnings, 0 errors** (nullable warnings are promoted to
 errors via `Directory.Build.props`); `dotnet format --verify-no-changes` is
 clean.
 
-### 7.1 Local PostgreSQL
+### 8.1 Database: Neon (or local PostgreSQL)
+
+Create a project and copy the **pooled** connection string from the Neon
+console (or use `neon projects create` / `neon connection-string`):
 
 ```bash
-createdb dagforge
-export DAGFORGE_CONNECTION="Host=127.0.0.1;Port=5432;Database=dagforge;Username=postgres;Password=postgres"
+export DAGFORGE_CONNECTION="postgresql://user:password@ep-xxxx-pooler.c-2.<region>.aws.neon.tech/dagforge?sslmode=require&channel_binding=require"
 
 dotnet tool restore
 dotnet ef database update \
@@ -424,29 +544,68 @@ dotnet ef database update \
   --startup-project src/Dagforge.Infrastructure
 ```
 
-### 7.2 Integration tests
+Both the `postgresql://` URL form and the Npgsql key/value form are accepted;
+`PostgresConnectionString.Normalize` converts the URL before Npgsql sees it.
+The same value can be supplied as `ConnectionStrings:Dagforge` or
+`DATABASE_URL`. Local PostgreSQL works identically with a key/value string.
 
-The PostgreSQL tests truncate every table, so point them at a **disposable**
-database:
+### 8.2 Run the control plane and a worker
 
 ```bash
-export DAGFORGE_TEST_DB="Host=127.0.0.1;Port=5432;Database=dagforge_test;Username=postgres;Password=postgres"
-dotnet test Dagforge.sln           # 95 run, 0 skipped
+# terminal 1 — gRPC on :5051 (HTTP/2), SignalR + health on :5050
+dotnet run --project src/Dagforge.Api
+
+# terminal 2 — seeds a diamond DAG with one 20%-flaky job
+psql "$DAGFORGE_CONNECTION" -f scripts/seed-demo.sql
+dotnet run --project src/Dagforge.Worker
 ```
 
-Without the variable the four database facts are reported as skipped, which
+The API exposes:
+
+* `GET http://localhost:5050/health` — process + database reachability.
+* `http://localhost:5050/hubs/executions` — SignalR hub; call `JoinRun(runId)`
+  to receive `ExecutionLog` and `JobCompleted` events for one run.
+* gRPC reflection on `:5051` (for example `grpcurl -plaintext localhost:5051 list`).
+
+Expected worker output:
+
+```text
+Worker tasavvuf-1a2b3c polling http://localhost:5051 with 4 concurrent slots (lease 60s, heartbeat 5s).
+Starting build (execution …, attempt 1, lease 60s): shell: dotnet build.
+Execution … (build) reported Succeeded; run … is Running. Unlocked: [lint, unit-tests].
+Starting lint (execution …, attempt 1, lease 60s): shell: dotnet format --verify-no-changes.
+Starting unit-tests (execution …, attempt 1, lease 60s): shell: dotnet test.
+Execution … (unit-tests) reported Succeeded; run … is Running. Unlocked: [publish].
+Starting publish (execution …, attempt 1, lease 60s): webhook POST https://hooks.example.test/dagforge.
+Execution … (publish) reported Succeeded; run … is Succeeded.
+```
+
+Polling, lease length, heartbeat cadence, default duration and concurrency are
+configurable through `Worker:*` settings or `Worker__…` environment variables;
+see `.env.example`.
+
+### 8.3 Integration tests
+
+The PostgreSQL tests truncate every table, so point them at a **disposable**
+database — the safest option is a separate Neon branch:
+
+```bash
+neon branches create --name test
+export DAGFORGE_TEST_DB="postgresql://user:password@ep-yyyy-pooler.c-2.<region>.aws.neon.tech/dagforge?sslmode=require&channel_binding=require"
+dotnet test Dagforge.sln           # 125 run, 0 skipped
+```
+
+Without the variable the seven database facts are reported as skipped, which
 keeps the default suite dependency-free.
 
 ---
 
-## 8. Next phase
+## 9. Next phase
 
-1. `Dagforge.Contracts` protos + gRPC server/client for lease, heartbeat,
-   completion and log streaming.
-2. `Dagforge.Worker` with lease renewal, cancellation and bounded concurrency.
-3. REST endpoints for definitions, runs, and manual triggers; SignalR hub for
-   live execution logs.
-4. Scheduled runs from `CronSchedule`, plus cancellation sweeping that skips
-   in-flight executions.
-5. Container packaging and an end-to-end compose file (API + N workers + one
-   PostgreSQL).
+1. REST endpoints for definitions, runs, and manual triggers (reusing the same
+   `Result<T>` → HTTP mapping).
+2. Scheduled runs from `CronSchedule`, plus cancellation that skips in-flight
+   executions and revokes their leases.
+3. Worker authentication (mTLS or signed worker tokens) and per-run output
+   retention.
+4. Container packaging and a compose file (API + N workers + PostgreSQL).
