@@ -128,6 +128,12 @@ public sealed class JobLifecycleService(
                 }
 
                 var (run, execution) = load.Value;
+                if (run.Status != WorkflowRunStatus.Running)
+                {
+                    return Result.Failure<JobCompletionReport>(
+                        WorkerErrors.RunNotRunning(run.Id, run.Status));
+                }
+
                 var now = timeProvider.GetUtcNow();
 
                 if (!string.IsNullOrWhiteSpace(finalOutput))
@@ -155,12 +161,6 @@ public sealed class JobLifecycleService(
                 if (transition.IsFailure)
                 {
                     return Result.Failure<JobCompletionReport>(transition.Error!);
-                }
-
-                if (run.Status != WorkflowRunStatus.Running)
-                {
-                    return Result.Failure<JobCompletionReport>(
-                        WorkerErrors.RunNotRunning(run.Id, run.Status));
                 }
 
                 var evaluation = executionPlanner.EvaluateReadyJobs(run);

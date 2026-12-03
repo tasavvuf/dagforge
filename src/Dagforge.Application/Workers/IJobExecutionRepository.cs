@@ -1,3 +1,4 @@
+using Dagforge.Domain.Primitives;
 using Dagforge.Domain.Workflows;
 
 namespace Dagforge.Application.Workers;
@@ -34,15 +35,21 @@ public interface IJobExecutionRepository
     /// <param name="jobExecutionId">Execution whose callbacks must serialize.</param>
     /// <param name="operation">Callback executed inside the lock and transaction.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The operation result after a successful commit.</returns>
     /// <remarks>
     /// The PostgreSQL implementation uses <c>pg_advisory_xact_lock</c> keyed by
     /// the execution id. Heartbeats, log chunks and completion reports for the
     /// same job therefore apply in order even when they arrive on different
     /// gRPC connections, while callbacks for different jobs still run in
     /// parallel.
+    /// <para>
+    /// A failed result rolls the transaction back, so a callback that rejects
+    /// the request after touching the aggregate cannot leave partial state
+    /// behind. An exception also rolls back.
+    /// </para>
     /// </remarks>
-    Task<T> ExecuteWithExecutionLockAsync<T>(
+    Task<Result<T>> ExecuteWithExecutionLockAsync<T>(
         Guid jobExecutionId,
-        Func<CancellationToken, Task<T>> operation,
+        Func<CancellationToken, Task<Result<T>>> operation,
         CancellationToken cancellationToken = default);
 }

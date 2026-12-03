@@ -104,6 +104,43 @@ public sealed class PostgresWorkerCallbackIntegrationTests(PostgresFixture fixtu
         stored.Status.Should().Be(JobExecutionStatus.Leased);
     }
 
+    [DatabaseFact]
+    public async Task CompletionOnCancelledRun_IsRejectedAndLeavesExecutionUntouched()
+    {
+        var clock = new ManualTimeProvider(TestWorkflows.Now);
+        await SeedAndLeaseAsync(clock);
+
+        Guid executionId;
+        await using (var db = fixture.CreateContext())
+        {
+            executionId = (await LoadLeasedExecutionAsync(db)).JobExecutionId;
+            var run = await db.WorkflowRuns.SingleAsync();
+            run.Cancel(TestWorkflows.Now).AssertSuccess();
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = fixture.CreateContext())
+        {
+            var service = CreateService(db, clock);
+            var error = (await service.ReportCompletionAsync(
+                    "worker-1",
+                    executionId,
+                    succeeded: true,
+                    exitCode: 0,
+                    errorMessage: null,
+                    finalOutput: "late output"))
+                .AssertFailure();
+
+            error.Code.Should().Be("worker.run-not-running");
+        }
+
+        await using var verify = fixture.CreateContext();
+        var stored = await verify.JobExecutions.SingleAsync(execution => execution.Id == executionId);
+        stored.Status.Should().Be(JobExecutionStatus.Leased);
+        stored.CompletedAt.Should().BeNull();
+        stored.Logs.Should().BeNull("a rejected callback must roll back its writes");
+    }
+
     private static JobLifecycleService CreateService(DagforgeDbContext db, TimeProvider clock)
     {
         var planner = new WorkflowExecutionPlanner(new DagValidationService(), clock);

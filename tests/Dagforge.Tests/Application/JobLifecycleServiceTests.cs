@@ -1,6 +1,7 @@
 using Dagforge.Application.Dag;
 using Dagforge.Application.Execution;
 using Dagforge.Application.Workers;
+using Dagforge.Domain.Primitives;
 using Dagforge.Domain.Workflows;
 using Dagforge.Tests.Support;
 using FluentAssertions;
@@ -174,6 +175,30 @@ public sealed class JobLifecycleServiceTests
         error.Code.Should().Be("worker.job-not-found");
     }
 
+    [Fact]
+    public async Task ReportCompletionAsync_OnCancelledRun_IsRejectedBeforeMutating()
+    {
+        var clock = new ManualTimeProvider(TestWorkflows.Now);
+        var (run, service) = CreateLeasedRun(clock, maxRetries: 0);
+        var execution = run.ExecutionFor("a");
+
+        run.Cancel(TestWorkflows.Now).AssertSuccess();
+        var statusAfterCancel = execution.Status;
+
+        var error = (await service.ReportCompletionAsync(
+                "worker-1",
+                execution.Id,
+                succeeded: true,
+                exitCode: 0,
+                errorMessage: null,
+                finalOutput: "late output"))
+            .AssertFailure();
+
+        error.Code.Should().Be("worker.run-not-running");
+        execution.Status.Should().Be(statusAfterCancel);
+        execution.CompletedAt.Should().BeNull();
+    }
+
     private static (WorkflowRun Run, JobLifecycleService Service) CreateLeasedRun(
         ManualTimeProvider clock,
         int maxRetries)
@@ -227,9 +252,9 @@ public sealed class JobLifecycleServiceTests
             return Task.CompletedTask;
         }
 
-        public Task<T> ExecuteWithExecutionLockAsync<T>(
+        public Task<Result<T>> ExecuteWithExecutionLockAsync<T>(
             Guid jobExecutionId,
-            Func<CancellationToken, Task<T>> operation,
+            Func<CancellationToken, Task<Result<T>>> operation,
             CancellationToken cancellationToken = default) =>
             operation(cancellationToken);
     }

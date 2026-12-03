@@ -1,4 +1,5 @@
 using Dagforge.Application.Workers;
+using Dagforge.Domain.Primitives;
 using Dagforge.Domain.Workflows;
 using Microsoft.EntityFrameworkCore;
 
@@ -39,9 +40,9 @@ public sealed class JobExecutionRepository(DagforgeDbContext dbContext) : IJobEx
     }
 
     /// <inheritdoc />
-    public async Task<T> ExecuteWithExecutionLockAsync<T>(
+    public async Task<Result<T>> ExecuteWithExecutionLockAsync<T>(
         Guid jobExecutionId,
-        Func<CancellationToken, Task<T>> operation,
+        Func<CancellationToken, Task<Result<T>>> operation,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(operation);
@@ -57,6 +58,14 @@ public sealed class JobExecutionRepository(DagforgeDbContext dbContext) : IJobEx
             cancellationToken);
 
         var result = await operation(cancellationToken);
+        if (result.IsFailure)
+        {
+            // The callback may have mutated tracked entities before rejecting
+            // the request; nothing must reach the database in that case.
+            await transaction.RollbackAsync(cancellationToken);
+            return result;
+        }
+
         await transaction.CommitAsync(cancellationToken);
         return result;
     }
