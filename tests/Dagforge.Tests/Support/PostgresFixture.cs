@@ -23,7 +23,7 @@ public sealed class PostgresFixture : IAsyncLifetime
         }
 
         Options = new DbContextOptionsBuilder<DagforgeDbContext>()
-            .UseNpgsql(_connectionString)
+            .UseNpgsql(PostgresConnectionString.Normalize(_connectionString))
             .EnableDetailedErrors()
             .Options;
 

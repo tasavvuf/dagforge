@@ -21,7 +21,7 @@ public sealed class DagforgeDbContextFactory : IDesignTimeDbContextFactory<Dagfo
 
         var options = new DbContextOptionsBuilder<DagforgeDbContext>()
             .UseNpgsql(
-                connectionString,
+                PostgresConnectionString.Normalize(connectionString),
                 npgsql => npgsql.MigrationsAssembly(typeof(DagforgeDbContext).Assembly.FullName))
             .Options;
 
