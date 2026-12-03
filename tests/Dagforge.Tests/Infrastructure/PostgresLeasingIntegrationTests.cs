@@ -24,6 +24,7 @@ namespace Dagforge.Tests.Infrastructure;
 /// </code>
 /// The database must be disposable: the fixture truncates every table.
 /// </remarks>
+[Collection(PostgresCollection.Name)]
 public sealed class PostgresLeasingIntegrationTests(PostgresFixture fixture)
     : IClassFixture<PostgresFixture>
 {

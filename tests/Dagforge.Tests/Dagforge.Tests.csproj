@@ -23,6 +23,7 @@
     <ProjectReference Include="..\..\src\Dagforge.Domain\Dagforge.Domain.csproj" />
     <ProjectReference Include="..\..\src\Dagforge.Application\Dagforge.Application.csproj" />
     <ProjectReference Include="..\..\src\Dagforge.Infrastructure\Dagforge.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\Dagforge.Worker\Dagforge.Worker.csproj" />
   </ItemGroup>
 
 </Project>
