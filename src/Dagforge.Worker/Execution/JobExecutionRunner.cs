@@ -219,6 +219,12 @@ public sealed class JobExecutionRunner(
                         assignment.TaskKey,
                         response.LeaseExpiresAt.ToDateTimeOffset());
                 }
+                catch (RpcException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // Intentional stop: the job finished and the loop is being
+                    // cancelled while a heartbeat call is in flight.
+                    return;
+                }
                 catch (RpcException exception) when (IsTransient(exception.StatusCode))
                 {
                     logger.LogWarning(
