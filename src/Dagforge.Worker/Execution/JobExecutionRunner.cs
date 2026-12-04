@@ -189,7 +189,10 @@ public sealed class JobExecutionRunner(
 
         try
         {
-            while (await timer.WaitForNextTickAsync(cancellationToken))
+            // Acknowledge the work immediately: the first heartbeat also moves
+            // the execution from Leased to Running, so the control plane sees
+            // "executing" before the periodic timer's first tick.
+            do
             {
                 try
                 {
@@ -244,6 +247,7 @@ public sealed class JobExecutionRunner(
                     return;
                 }
             }
+            while (await timer.WaitForNextTickAsync(cancellationToken));
         }
         catch (OperationCanceledException)
         {

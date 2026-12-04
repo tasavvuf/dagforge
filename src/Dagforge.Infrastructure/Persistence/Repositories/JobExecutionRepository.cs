@@ -57,6 +57,13 @@ public sealed class JobExecutionRepository(DagforgeDbContext dbContext) : IJobEx
             $"SELECT pg_advisory_xact_lock(hashtextextended({jobExecutionId.ToString()}, 0))",
             cancellationToken);
 
+        // The DbContext is scoped to the gRPC call, so a log stream reuses it
+        // for every chunk. Any entity tracked by an earlier callback may have
+        // been changed by a heartbeat on another connection since then; keeping
+        // it would fail the xmin check. Once the advisory lock is held, drop
+        // the tracker and reload the committed state.
+        dbContext.ChangeTracker.Clear();
+
         var result = await operation(cancellationToken);
         if (result.IsFailure)
         {

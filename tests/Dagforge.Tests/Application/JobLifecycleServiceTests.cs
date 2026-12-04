@@ -33,6 +33,20 @@ public sealed class JobLifecycleServiceTests
     }
 
     [Fact]
+    public async Task RenewLeaseAsync_FirstHeartbeatStartsTheLeasedExecution()
+    {
+        var clock = new ManualTimeProvider(TestWorkflows.Now);
+        var (run, service) = CreateLeasedRun(clock, maxRetries: 0);
+        var execution = run.ExecutionFor("a");
+        clock.Advance(TimeSpan.FromSeconds(20));
+
+        (await service.RenewLeaseAsync("worker-1", execution.Id, Lease)).AssertSuccess();
+
+        execution.Status.Should().Be(JobExecutionStatus.Running);
+        execution.StartedAt.Should().Be(TestWorkflows.Now.AddSeconds(20));
+    }
+
+    [Fact]
     public async Task AppendLogAsync_AppendsChunkForTheOwningWorker()
     {
         var clock = new ManualTimeProvider(TestWorkflows.Now);

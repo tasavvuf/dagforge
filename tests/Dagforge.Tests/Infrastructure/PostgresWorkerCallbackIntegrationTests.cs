@@ -105,6 +105,42 @@ public sealed class PostgresWorkerCallbackIntegrationTests(PostgresFixture fixtu
     }
 
     [DatabaseFact]
+    public async Task LongLivedLogStream_SeesHeartbeatsCommittedOnAnotherContext()
+    {
+        var clock = new ManualTimeProvider(TestWorkflows.Now);
+        await SeedAndLeaseAsync(clock);
+
+        Guid executionId;
+        await using (var probe = fixture.CreateContext())
+        {
+            executionId = (await LoadLeasedExecutionAsync(probe)).JobExecutionId;
+        }
+
+        // A client-streaming call keeps one DbContext for its whole lifetime.
+        await using var streamDb = fixture.CreateContext();
+        var stream = CreateService(streamDb, clock);
+        (await stream.AppendLogAsync("worker-1", executionId, "chunk-1")).AssertSuccess();
+
+        // A heartbeat arrives on a different connection and commits first.
+        await using (var heartbeatDb = fixture.CreateContext())
+        {
+            var heartbeat = CreateService(heartbeatDb, clock);
+            clock.Advance(TimeSpan.FromSeconds(10));
+            (await heartbeat.RenewLeaseAsync("worker-1", executionId, LeaseDuration))
+                .AssertSuccess();
+        }
+
+        // The stream's next chunk must reload the committed row, not fail the
+        // xmin token with the copy it tracked before the heartbeat.
+        (await stream.AppendLogAsync("worker-1", executionId, "chunk-2")).AssertSuccess();
+
+        await using var verify = fixture.CreateContext();
+        var stored = await verify.JobExecutions.SingleAsync(execution => execution.Id == executionId);
+        stored.Logs.Should().Contain("chunk-1").And.Contain("chunk-2");
+        stored.Status.Should().Be(JobExecutionStatus.Running);
+    }
+
+    [DatabaseFact]
     public async Task CompletionOnCancelledRun_IsRejectedAndLeavesExecutionUntouched()
     {
         var clock = new ManualTimeProvider(TestWorkflows.Now);

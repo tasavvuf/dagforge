@@ -35,6 +35,11 @@ public sealed class JobLifecycleService(
     /// <param name="jobExecutionId">Execution to renew.</param>
     /// <param name="leaseDuration">New lease duration (1-3600 seconds).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <remarks>
+    /// The first heartbeat for a leased execution also acknowledges the work
+    /// and transitions it to <see cref="JobExecutionStatus.Running"/>. This
+    /// keeps the dashboard accurate without adding a dedicated start RPC.
+    /// </remarks>
     public Task<Result<LeaseRenewal>> RenewLeaseAsync(
         string workerId,
         Guid jobExecutionId,
@@ -51,7 +56,22 @@ public sealed class JobLifecycleService(
                 }
 
                 var (run, execution) = load.Value;
-                var renewal = execution.RenewLease(workerId, timeProvider.GetUtcNow(), leaseDuration);
+                var now = timeProvider.GetUtcNow();
+
+                // A heartbeat proves the lease owner is alive. Move a leased
+                // job into Running on the first renewal so the control plane
+                // (and the live dashboard) can distinguish "claimed" from
+                // "actually executing" without a separate start RPC.
+                if (execution.Status == JobExecutionStatus.Leased)
+                {
+                    var start = execution.Start(workerId, now);
+                    if (start.IsFailure)
+                    {
+                        return Result.Failure<LeaseRenewal>(start.Error!);
+                    }
+                }
+
+                var renewal = execution.RenewLease(workerId, now, leaseDuration);
                 if (renewal.IsFailure)
                 {
                     return Result.Failure<LeaseRenewal>(renewal.Error!);
