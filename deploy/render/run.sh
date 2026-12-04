@@ -4,22 +4,35 @@
 # endpoint over loopback.
 set -euo pipefail
 
-dotnet /app/api/Dagforge.Api.dll &
+# Start each process from its publish directory: ASP.NET uses the current
+# directory as the content root, so appsettings.json (and wwwroot for the API)
+# must be resolvable. Running from /app would silently drop the gRPC endpoint
+# configuration and the dashboard.
+( cd /app/api && exec dotnet Dagforge.Api.dll ) &
 api_pid=$!
 
 # Kestrel binds the gRPC endpoint only after startup migrations finish, so a
 # successful TCP connect also means the schema is ready for the worker.
+ready=0
 for _ in $(seq 1 90); do
   if ! kill -0 "$api_pid" 2>/dev/null; then
-    break
+    echo "API process exited before the gRPC endpoint became ready." >&2
+    exit 1
   fi
   if (echo > /dev/tcp/127.0.0.1/5051) 2>/dev/null; then
+    ready=1
     break
   fi
   sleep 1
 done
 
-dotnet /app/worker/Dagforge.Worker.dll &
+if [ "$ready" -ne 1 ]; then
+  echo "gRPC endpoint 127.0.0.1:5051 did not become ready within 90s." >&2
+  kill -TERM "$api_pid" 2>/dev/null || true
+  exit 1
+fi
+
+( cd /app/worker && exec dotnet Dagforge.Worker.dll ) &
 worker_pid=$!
 
 shutdown() {
