@@ -843,7 +843,9 @@
       }
 
       const connection = new signalR.HubConnectionBuilder()
-        .withUrl(apiUrl("/hubs/executions"))
+        // The hub has no cookie/auth requirement, and the API answers CORS with
+        // a wildcard origin, so credentialed requests must be disabled.
+        .withUrl(apiUrl("/hubs/executions"), { withCredentials: false })
         .withAutomaticReconnect([0, 2000, 5000, 10000])
         .configureLogging(signalR.LogLevel.Warning)
         .build();
