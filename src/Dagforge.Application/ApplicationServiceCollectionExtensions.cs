@@ -2,6 +2,7 @@ using Dagforge.Application.Dag;
 using Dagforge.Application.Execution;
 using Dagforge.Application.Leasing;
 using Dagforge.Application.Workers;
+using Dagforge.Application.Workflows;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -30,6 +31,7 @@ public static class ApplicationServiceCollectionExtensions
         services.TryAddSingleton<IWorkflowExecutionPlanner, WorkflowExecutionPlanner>();
         services.TryAddScoped<ExpiredLeaseReaper>();
         services.TryAddScoped<JobLifecycleService>();
+        services.TryAddScoped<WorkflowManagementService>();
 
         return services;
     }

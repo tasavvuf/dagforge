@@ -1,4 +1,5 @@
 using Dagforge.Application.Leasing;
+using Dagforge.Application.Workflows;
 using Dagforge.Infrastructure;
 using Dagforge.Infrastructure.BackgroundServices;
 using Dagforge.Infrastructure.Persistence;
@@ -37,6 +38,10 @@ public sealed class InfrastructureCompositionTests
             .Should().BeOfType<JobLeaseRepository>();
         scope.ServiceProvider.GetRequiredService<ILeaseReaperRepository>()
             .Should().BeOfType<LeaseReaperRepository>();
+        scope.ServiceProvider.GetRequiredService<IWorkflowRepository>()
+            .Should().BeOfType<WorkflowRepository>();
+        scope.ServiceProvider.GetRequiredService<WorkflowManagementService>()
+            .Should().NotBeNull();
         scope.ServiceProvider.GetRequiredService<ExpiredLeaseReaper>()
             .Should().NotBeNull();
 

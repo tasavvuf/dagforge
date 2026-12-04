@@ -1,7 +1,9 @@
+using Dagforge.Api.Endpoints;
 using Dagforge.Api.Grpc;
 using Dagforge.Api.Hubs;
 using Dagforge.Infrastructure;
 using Dagforge.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -15,6 +17,8 @@ var connectionString = PostgresConnectionString.Normalize(configuredConnection);
 builder.Services.AddDagforgeInfrastructure(connectionString);
 
 builder.Services.AddSignalR();
+builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
+    policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
 builder.Services.AddGrpc(options =>
 {
     options.EnableDetailedErrors = builder.Environment.IsDevelopment();
@@ -24,19 +28,60 @@ builder.Services.AddGrpcReflection();
 
 var app = builder.Build();
 
+app.UseDefaultFiles();
+app.UseStaticFiles();
+app.UseCors();
+
 app.MapGrpcService<OrchestratorGrpcService>();
 app.MapGrpcReflectionService();
 app.MapHub<ExecutionHub>("/hubs/executions");
-
-app.MapGet("/", () => Results.Text(
-    "Dagforge control plane. gRPC on :5051 (HTTP/2), SignalR on /hubs/executions (:5050)."));
+app.MapWorkflowEndpoints();
 
 app.MapGet("/health", async (DagforgeDbContext dbContext, CancellationToken cancellationToken) =>
     await dbContext.Database.CanConnectAsync(cancellationToken)
         ? Results.Ok(new { status = "ok", database = "reachable" })
         : Results.Problem("Database is unreachable.", statusCode: StatusCodes.Status503ServiceUnavailable));
 
+if (builder.Configuration.GetValue("DAGFORGE_AUTO_MIGRATE", true))
+{
+    await ApplyMigrationsAsync(app);
+}
+
 app.Run();
+
+// Applies pending EF Core migrations before the API starts serving traffic.
+// Docker Compose starts PostgreSQL and the API at the same time; the
+// healthcheck dependency already waits for pg_isready, but a few retries keep
+// first-run container startup deterministic on slower machines.
+static async Task ApplyMigrationsAsync(WebApplication app)
+{
+    const int maxAttempts = 10;
+    var delay = TimeSpan.FromSeconds(3);
+
+    for (var attempt = 1; ; attempt++)
+    {
+        try
+        {
+            await using var scope = app.Services.CreateAsyncScope();
+            var dbContext = scope.ServiceProvider.GetRequiredService<DagforgeDbContext>();
+            await dbContext.Database.MigrateAsync();
+
+            app.Logger.LogInformation("Database migrations are up to date.");
+            return;
+        }
+        catch (Exception exception) when (attempt < maxAttempts)
+        {
+            app.Logger.LogWarning(
+                exception,
+                "Database migration attempt {Attempt}/{MaxAttempts} failed; retrying in {DelaySeconds} seconds.",
+                attempt,
+                maxAttempts,
+                delay.TotalSeconds);
+
+            await Task.Delay(delay);
+        }
+    }
+}
 
 /// <summary>Entry point marker used by integration tests.</summary>
 public partial class Program;
