@@ -24,5 +24,8 @@ Thumbs.db
 !.env.example
 appsettings.Local.json
 
+# Deployment tooling
+.vercel/
+
 # Logs
 *.log

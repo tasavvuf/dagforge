@@ -1,0 +1,36 @@
+# Render Blueprint for the Dagforge control plane.
+#
+# One Docker image runs the API and a worker together, so the free web plan can
+# host the full control plane. Neon provides PostgreSQL; Render prompts for
+# DAGFORGE_CONNECTION when the Blueprint is created.
+services:
+  - type: web
+    name: dagforge-control-plane
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./deploy/render/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: DOTNET_ENVIRONMENT
+        value: Production
+      - key: DAGFORGE_AUTO_MIGRATE
+        value: "true"
+      - key: Worker__OrchestratorAddress
+        value: http://127.0.0.1:5051
+      - key: Worker__MaxConcurrentTasks
+        value: "4"
+      - key: Worker__LeaseSeconds
+        value: "60"
+      - key: Worker__HeartbeatSeconds
+        value: "5"
+      - key: Worker__PollIntervalMilliseconds
+        value: "500"
+      - key: Worker__DefaultTaskDurationSeconds
+        value: "3"
+      - key: DAGFORGE_CONNECTION
+        sync: false

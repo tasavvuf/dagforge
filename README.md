@@ -636,6 +636,11 @@ by the API. It uses two CDN libraries:
 * **SignalR JS** connects to `/hubs/executions`, calls `JoinRun(runId)`, and
   receives `ExecutionLog` and `JobCompleted` events for that run only.
 
+`wwwroot/config.js` resolves the API origin once: same-origin on `localhost`
+and `*.onrender.com`, and the public Render URL when the dashboard is hosted
+statically on Vercel. Set `window.DAGFORGE_API_BASE` before `config.js` loads
+to override it for another host.
+
 Node classes are driven by `JobExecutionStatus`:
 
 | State | Colour | Meaning |
@@ -694,6 +699,47 @@ the runtime image contains only the published output and runs as the non-root
 
 > The worker still **simulates** shell commands and webhooks. Docker packages
 > the orchestration protocol, not an arbitrary code execution sandbox.
+
+### 7.4 Production: Vercel + Render + Neon
+
+The shipped demo splits the system across three managed pieces:
+
+| Piece | Host | What runs |
+|---|---|---|
+| Dashboard | Vercel static site | `src/Dagforge.Api/wwwroot` (`index.html`, `config.js`) |
+| Control plane + worker | Render Docker web service, Singapore | `Dagforge.Api` on `$PORT`, gRPC on `5051`, one `Dagforge.Worker` |
+| PostgreSQL | Neon, `ap-southeast-2` | the `dagforge` database |
+
+`deploy/render/Dockerfile` publishes both projects into one image and
+`deploy/render/run.sh` supervises the API and worker processes. The API listens
+on Render's `$PORT` (the `PORT` override in `Program.cs` rewrites the Kestrel
+endpoint) and keeps gRPC on `127.0.0.1:5051`; the worker reaches it over
+loopback, so the free web plan hosts the whole control plane. `render.yaml` is
+the matching Blueprint and prompts for `DAGFORGE_CONNECTION`.
+
+Deploy order:
+
+1. Push the repository and create the Blueprint from `render.yaml`. Paste the
+   Neon connection string when Render prompts for `DAGFORGE_CONNECTION`; the
+   API applies pending EF migrations during startup.
+2. Wait for `https://<service>.onrender.com/health` to return
+   `{"status":"ok","database":"reachable"}`.
+3. Deploy the static dashboard:
+
+   ```bash
+   vercel link --yes --project dagforge-web
+   vercel deploy --prod --yes
+   ```
+
+   `vercel.json` publishes `src/Dagforge.Api/wwwroot` without a build step.
+4. Create and trigger a workflow from the Vercel URL. SignalR connects directly
+   to Render (CORS is open), and the 2-second poll remains the fallback when
+   WebSockets are blocked.
+
+The free Render web service sleeps after idle traffic, and a suspended Neon
+branch wakes on the first query, so the first request after a pause can take a
+few seconds. Database migrations only run in the API process; the worker waits
+for the gRPC port, which Kestrel binds after migrations finish.
 
 ---
 

@@ -7,6 +7,15 @@ using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Managed hosts such as Render route public traffic to the port in $PORT.
+// Kestrel endpoint configuration wins over --urls, so rewrite the HTTP
+// endpoint before the host reads it. The gRPC endpoint stays on 5051 for the
+// worker, which runs in the same container and reaches it over loopback.
+if (int.TryParse(builder.Configuration["PORT"], out var publicPort) && publicPort > 0)
+{
+    builder.Configuration["Kestrel:Endpoints:Http:Url"] = $"http://0.0.0.0:{publicPort}";
+}
+
 var configuredConnection = builder.Configuration.GetConnectionString("Dagforge")
     ?? builder.Configuration["DAGFORGE_CONNECTION"]
     ?? builder.Configuration["DATABASE_URL"]

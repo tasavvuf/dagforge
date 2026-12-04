@@ -435,8 +435,14 @@
 
   <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@microsoft/signalr@8.0.7/dist/browser/signalr.min.js"></script>
+  <script src="config.js"></script>
   <script>
     "use strict";
+
+    // Absolute when the dashboard is hosted statically (Vercel); empty when the
+    // API serves the dashboard itself.
+    const API_BASE = String(window.DAGFORGE_API_BASE || "").replace(/\/+$/, "");
+    const apiUrl = path => `${API_BASE}${path}`;
 
     const SAMPLE = {
       name: "demo-pipeline",
@@ -597,7 +603,7 @@
 
       setBusy(els.createBtn, true);
       try {
-        const response = await fetch("/api/workflows", {
+        const response = await fetch(apiUrl("/api/workflows"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(definition)
@@ -630,7 +636,7 @@
 
       setBusy(els.triggerBtn, true);
       try {
-        const response = await fetch(`/api/workflows/${encodeURIComponent(id)}/trigger`, {
+        const response = await fetch(apiUrl(`/api/workflows/${encodeURIComponent(id)}/trigger`), {
           method: "POST"
         });
         const body = await readJson(response);
@@ -653,7 +659,7 @@
 
     async function loadWorkflowList(selectId) {
       try {
-        const response = await fetch("/api/workflows");
+        const response = await fetch(apiUrl("/api/workflows"));
         if (!response.ok) return;
         const items = await response.json();
         els.wfSelect.innerHTML = '<option value="">— select a workflow —</option>';
@@ -677,7 +683,7 @@
 
     async function loadRun(runId) {
       try {
-        const response = await fetch(`/api/runs/${encodeURIComponent(runId)}`);
+        const response = await fetch(apiUrl(`/api/runs/${encodeURIComponent(runId)}`));
         const body = await readJson(response);
         if (response.status === 404) {
           setNotice(els.runNotice, "err", `Run ${escapeHtml(runId)} was not found.`);
@@ -837,7 +843,7 @@
       }
 
       const connection = new signalR.HubConnectionBuilder()
-        .withUrl("/hubs/executions")
+        .withUrl(apiUrl("/hubs/executions"))
         .withAutomaticReconnect([0, 2000, 5000, 10000])
         .configureLogging(signalR.LogLevel.Warning)
         .build();
