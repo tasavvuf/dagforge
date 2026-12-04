@@ -2,17 +2,48 @@
 
 **Repository:** <https://github.com/tasavvuf/dagforge>
 
-A self-hosted, lightweight Airflow / GitHub Actions engine built with **.NET 9**.
-Dagforge turns a declarative job graph into a lease-based, retry-aware execution
-plan and is designed to expose the same domain engine to a REST API, a gRPC
-worker fleet, and real-time log consumers.
+Dagforge is a self-hosted, lightweight Airflow / GitHub Actions engine built with
+**.NET 9**. It turns a declarative job graph into a lease-based, retry-aware
+execution plan and exposes the same domain engine through four surfaces:
 
-> **Status: Phase 3 complete.**
+* a **REST control plane** for definitions, manual triggers and run inspection;
+* a **gRPC worker fleet** that claims work with `FOR UPDATE SKIP LOCKED`;
+* a **SignalR live-log hub** grouped per workflow run;
+* a **dark, single-file dashboard** that renders the DAG with Mermaid.js and
+  streams worker output into a terminal drawer.
+
+> **Status: Phase 4 complete.**
 > Phase 1 (domain model, DAG algorithms, execution planner) and Phase 2
 > (EF Core 9/PostgreSQL persistence, atomic leasing, lease-expiry reaper) are
-> done. Phase 3 ships the gRPC worker control plane, a SignalR live-log hub,
-> and a concurrent worker node. The database runs on Neon, or on any
-> PostgreSQL 16+ instance. REST endpoints and cron scheduling are next.
+> done. Phase 3 ships the gRPC worker control plane, a SignalR live-log hub and
+> a concurrent worker node. Phase 4 adds the REST API, a live DAG visualizer,
+> multi-stage Dockerfiles and a Compose stack with **PostgreSQL 17 + one API +
+> three worker replicas**. Cron scheduling, cancellation sweeps and worker
+> authentication are next.
+
+## Quick start (Docker Compose)
+
+```bash
+git clone https://github.com/tasavvuf/dagforge.git
+cd dagforge
+docker compose up --build
+```
+
+Open **<http://localhost:5050>**. The dashboard pre-fills a diamond DAG
+(`build → {lint, unit-tests} → publish`); click **Create workflow**, then
+**Trigger run**. The API applies migrations on startup, and Compose starts
+three worker containers from `deploy.replicas: 3`, so a single run demonstrates
+concurrent leasing without any extra setup.
+
+If your Compose version ignores `deploy.replicas`, use:
+
+```bash
+docker compose up --build --scale orchestrator-worker=3
+```
+
+| Live DAG | Live execution terminal |
+| --- | --- |
+| ![Dagforge live DAG](docs/screenshots/live-dag.jpg) | ![Dagforge execution terminal](docs/screenshots/live-terminal.jpg) |
 
 ---
 
@@ -24,6 +55,10 @@ dagforge/
 ├── Directory.Build.props          # strict nullable, net9.0, XML docs
 ├── global.json                    # SDK pin (9.0.100+, latest feature band)
 ├── .editorconfig
+├── .dockerignore
+├── docker-compose.yml             # PostgreSQL 17 + API + 3 worker replicas
+├── docs/
+│   └── screenshots/               # dashboard captures used by this README
 ├── scripts/
 │   └── seed-demo.sql              # diamond DAG with one flaky job
 ├── src/
@@ -42,7 +77,8 @@ dagforge/
 │   │   ├── Dag/                   # Kahn + 3-colour DFS
 │   │   ├── Execution/             # WorkflowExecutionPlanner
 │   │   ├── Leasing/               # atomic claim + reaper use cases
-│   │   └── Workers/               # JobLifecycleService (heartbeat/log/result)
+│   │   ├── Workers/               # JobLifecycleService (heartbeat/log/result)
+│   │   └── Workflows/             # WorkflowManagementService + repository port
 │   ├── Dagforge.Infrastructure/
 │   │   ├── Persistence/
 │   │   │   ├── DagforgeDbContext.cs
@@ -53,16 +89,23 @@ dagforge/
 │   │   │   └── Repositories/
 │   │   │       ├── JobLeaseRepository.cs   # FOR UPDATE SKIP LOCKED
 │   │   │       ├── LeaseReaperRepository.cs
-│   │   │       └── JobExecutionRepository.cs # advisory-locked callbacks
+│   │   │       ├── JobExecutionRepository.cs # advisory-locked callbacks
+│   │   │       └── WorkflowRepository.cs     # definitions + runs for REST
 │   │   ├── BackgroundServices/
 │   │   │   └── LeaseExpirationReaperService.cs
 │   │   └── InfrastructureServiceCollectionExtensions.cs
 │   ├── Dagforge.Contracts/        # orchestrator.proto → server + client stubs
-│   ├── Dagforge.Api/              # ASP.NET Core host (gRPC + SignalR)
+│   ├── Dagforge.Api/              # ASP.NET Core host (REST + gRPC + SignalR)
+│   │   ├── Dockerfile             # multi-stage, non-root runtime
+│   │   ├── Contracts/             # REST request/response DTOs
+│   │   ├── Mapping/               # domain ↔ transport mapping
+│   │   ├── Endpoints/             # Minimal API workflow endpoints
 │   │   ├── Grpc/OrchestratorGrpcService.cs
 │   │   ├── Hubs/ExecutionHub.cs
-│   │   └── Realtime/ExecutionLogEvent.cs
+│   │   ├── Realtime/ExecutionLogEvent.cs
+│   │   └── wwwroot/index.html     # Mermaid + SignalR dashboard
 │   └── Dagforge.Worker/           # concurrent worker console host
+│       ├── Dockerfile
 │       ├── WorkerNodeService.cs
 │       ├── WorkerOptions.cs
 │       ├── Execution/JobExecutionRunner.cs
@@ -474,19 +517,199 @@ simulates them so the orchestration path can be exercised safely:
 
 ---
 
-## 7. Test coverage (74 Phase 1 + 21 Phase 2 + 32 Phase 3 tests)
+## 7. REST control plane, dashboard and Docker (Phase 4)
+
+### 7.1 Endpoints
+
+The REST surface is intentionally small; it reuses the same
+`Result<T> → ErrorType → HTTP` mapping as the gRPC service.
+
+| Method | Route | Success | Purpose |
+|---|---|---|---|
+| `POST` | `/api/workflows` | `201` | Validate a JSON DAG, persist it and return the definition |
+| `GET` | `/api/workflows` | `200` | List stored definitions (newest first) for the dashboard picker |
+| `GET` | `/api/workflows/{id}` | `200` | Load one definition with jobs and resolved edges |
+| `POST` | `/api/workflows/{id}/trigger` | `201` | Create a run, snapshot retry policies and unlock root jobs |
+| `GET` | `/api/runs/{runId}` | `200` | Full run, per-node state, edges and aggregate counts |
+
+Domain errors map to transport statuses without exceptions in the application
+layer:
+
+| `ErrorType` | HTTP | Typical code |
+|---|---|---|
+| `Validation` | `400` | `dag.cycle`, `job.dependency.unknown`, `job.payload.invalid` |
+| `NotFound` | `404` | `workflow.not-found`, `run.not-found` |
+| `Conflict` | `409` | `job.task-key.duplicate`, `execution.invalid-transition` |
+| `Forbidden` | `403` | reserved for worker authentication |
+| `Unexpected` | `500` | corrupt or orphaned persisted state |
+
+Create a diamond DAG (job order does not matter; edges are resolved by task
+key in a second pass):
+
+```bash
+curl -sS -X POST http://localhost:5050/api/workflows \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "name": "demo-pipeline",
+    "cronSchedule": null,
+    "jobs": [
+      { "taskKey": "build",      "commandPayload": { "type": "shell", "command": "dotnet build", "duration_seconds": 4 }, "maxRetries": 0, "timeoutSeconds": 120, "dependsOn": [] },
+      { "taskKey": "lint",       "commandPayload": { "type": "shell", "command": "dotnet format", "duration_seconds": 3 }, "maxRetries": 0, "timeoutSeconds": 120, "dependsOn": ["build"] },
+      { "taskKey": "unit-tests", "commandPayload": { "type": "shell", "command": "dotnet test", "duration_seconds": 6, "failure_rate": 0.2 }, "maxRetries": 2, "timeoutSeconds": 180, "dependsOn": ["build"] },
+      { "taskKey": "publish",    "commandPayload": { "type": "webhook", "url": "https://hooks.example.test/dagforge", "duration_seconds": 2 }, "maxRetries": 0, "timeoutSeconds": 120, "dependsOn": ["lint", "unit-tests"] }
+    ]
+  }'
+```
+
+The response is the stored definition (abridged):
+
+```json
+{
+  "id": "01a24021-9c16-7598-8ff6-e12183279194",
+  "name": "demo-pipeline",
+  "cronSchedule": null,
+  "createdAt": "2026-12-04T08:20:00+00:00",
+  "jobs": [
+    { "id": "…", "taskKey": "build", "commandPayload": { "type": "shell", "command": "dotnet build", "duration_seconds": 4 }, "maxRetries": 0, "timeoutSeconds": 120, "dependsOn": [] },
+    { "id": "…", "taskKey": "lint",  "dependsOn": ["build"], "maxRetries": 0, "timeoutSeconds": 120 },
+    { "id": "…", "taskKey": "unit-tests", "dependsOn": ["build"], "maxRetries": 2, "timeoutSeconds": 180 },
+    { "id": "…", "taskKey": "publish", "dependsOn": ["lint", "unit-tests"], "maxRetries": 0, "timeoutSeconds": 120 }
+  ]
+}
+```
+
+Trigger it and inspect the run:
+
+```bash
+WF_ID="01a24021-9c16-7598-8ff6-e12183279194"
+curl -sS -X POST "http://localhost:5050/api/workflows/$WF_ID/trigger"
+
+RUN_ID="01a24022-3b43-7ad4-ba91-6963e1d68f4a"
+curl -sS "http://localhost:5050/api/runs/$RUN_ID"
+```
+
+`WorkflowRun.Create` materializes one `JobExecution` per job. The trigger then
+starts the run and calls `EvaluateReadyJobs`, so root nodes are `Ready`
+immediately while every dependent is `Blocked`:
+
+```json
+{
+  "runId": "01a24022-3b43-7ad4-ba91-6963e1d68f4a",
+  "workflowDefinitionId": "01a24021-9c16-7598-8ff6-e12183279194",
+  "workflowName": "demo-pipeline",
+  "status": "Running",
+  "counts": { "total": 4, "blocked": 3, "ready": 1, "leased": 0, "running": 0, "succeeded": 0, "failed": 0, "skipped": 0 },
+  "nodes": [
+    { "executionId": "…", "taskKey": "build", "status": "Ready", "attemptCount": 0, "maxRetries": 0 },
+    { "executionId": "…", "taskKey": "lint", "status": "Blocked", "attemptCount": 0, "maxRetries": 0 }
+  ],
+  "edges": [
+    { "from": "build", "to": "lint" },
+    { "from": "build", "to": "unit-tests" },
+    { "from": "lint", "to": "publish" },
+    { "from": "unit-tests", "to": "publish" }
+  ]
+}
+```
+
+An invalid graph never reaches the database. A cycle returns `400` with the
+exact DFS path in `detail` and a stable `code`:
+
+```json
+{
+  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+  "title": "Workflow validation failed",
+  "status": 400,
+  "detail": "Dependency cycle detected: a -> b -> a.",
+  "code": "dag.cycle"
+}
+```
+
+### 7.2 Live dashboard
+
+`src/Dagforge.Api/wwwroot/index.html` is a dependency-free single file served
+by the API. It uses two CDN libraries:
+
+* **Mermaid.js 11** renders the definition as a `flowchart LR`. Each render is
+  rebuilt from the run's `nodes` and `edges`, so the layout is stable and the
+  diagram never needs a server-side image.
+* **SignalR JS** connects to `/hubs/executions`, calls `JoinRun(runId)`, and
+  receives `ExecutionLog` and `JobCompleted` events for that run only.
+
+Node classes are driven by `JobExecutionStatus`:
+
+| State | Colour | Meaning |
+|---|---|---|
+| `Blocked` | slate | waiting for upstream parents |
+| `Ready` | amber | every parent succeeded; waiting for a worker |
+| `Leased` / `Running` | blue, pulsing | a worker owns the lease and is executing |
+| `Succeeded` | emerald | terminal success |
+| `Failed` | red | terminal failure; dependents will be skipped |
+| `Skipped` | muted grey | upstream failure, skip or cancellation |
+
+The header shows the run status and live counts. The bottom drawer tails
+stdout/stderr with per-task prefixes, colours stderr and completion lines, and
+keeps the last 2,000 lines. A 2-second poll of `GET /api/runs/{runId}` is the
+fallback when SignalR cannot connect, so the DAG still advances if the WebSocket
+is blocked.
+
+The first heartbeat for a leased job also acknowledges the work and moves the
+execution from `Leased` to `Running`. The dashboard therefore distinguishes
+"claimed" from "executing" without a dedicated start RPC; short jobs may jump
+straight from `Leased` to `Succeeded` if they finish before the first heartbeat.
+
+### 7.3 Docker Compose
+
+`docker-compose.yml` starts three services:
+
+| Service | Image / build | Ports | Notes |
+|---|---|---|---|
+| `postgres` | `postgres:17-alpine` | `5432` | named volume + `pg_isready` healthcheck |
+| `orchestrator-api` | `src/Dagforge.Api/Dockerfile` | `5050`, `5051` | REST/UI on 5050, gRPC on 5051, migrations on startup |
+| `orchestrator-worker` | `src/Dagforge.Worker/Dockerfile` | none | `deploy.replicas: 3`, connects to `http://orchestrator-api:5051` |
+
+```bash
+docker compose up --build          # build + start all services
+docker compose ps                  # one API, three workers
+docker compose logs -f orchestrator-api
+docker compose down                # keep the database volume
+docker compose down -v             # also remove workflow data
+```
+
+The API reads `DAGFORGE_CONNECTION` (a key/value string in Compose) and
+`DAGFORGE_AUTO_MIGRATE=true`. The worker reads the standard `Worker__*`
+overrides. Compose exposes both API ports, so the dashboard and `grpcurl` work
+from the host:
+
+```bash
+grpcurl -plaintext localhost:5051 list
+grpcurl -plaintext localhost:5051 dagforge.orchestrator.v1.OrchestratorService/RequestWork \
+  -d '{"workerId":"manual","leaseSeconds":60}'
+```
+
+Both Dockerfiles are multi-stage: the SDK image restores and publishes, and
+the runtime image contains only the published output and runs as the non-root
+`APP_UID` user. The API image uses `aspnet:9.0`; the worker uses
+`runtime:9.0` because it has no HTTP server of its own.
+
+> The worker still **simulates** shell commands and webhooks. Docker packages
+> the orchestration protocol, not an arbitrary code execution sandbox.
+
+---
+
+## 8. Test coverage (82 Phase 1 + 21 Phase 2 + 35 Phase 3/4 tests)
 
 `dotnet test` result (no database required):
 
 ```
-Passed! - Failed: 0, Passed: 119, Skipped: 8, Total: 127
+Passed! - Failed: 0, Passed: 128, Skipped: 10, Total: 138
 ```
 
-With `DAGFORGE_TEST_DB` pointing at a disposable PostgreSQL database, the
-eight integration tests also run:
+With `DAGFORGE_TEST_DB` pointing at a disposable PostgreSQL database, all ten
+database facts also run:
 
 ```
-Passed! - Failed: 0, Passed: 127, Skipped: 0, Total: 127
+Passed! - Failed: 0, Passed: 138, Skipped: 0, Total: 138
 ```
 
 | Area | Proven behaviour |
@@ -507,6 +730,9 @@ Passed! - Failed: 0, Passed: 127, Skipped: 0, Total: 127
 | Worker callbacks | log append, completion unlocks downstream, run finalizes with the last job, unknown execution is `NotFound` |
 | Advisory lock | parallel log chunks for one execution all persist; a completion under lock advances the DAG atomically |
 | Callback rollback | completing a cancelled run is rejected and leaves lease, logs and completion timestamp untouched |
+| REST definitions | create validates the DAG before persisting, returns the stored definition, rejects cycles with `dag.cycle` and an exact path |
+| REST triggers | a trigger materializes one execution per job, roots become `Ready`, dependents `Blocked`, retry policy is snapshotted |
+| REST runs | run graph exposes per-node state, attempt counts, aggregate counts and edges; unknown ids return `404` |
 | Worker simulation | legacy payload defaults, explicit duration/failure rate, malformed JSON fallback, clamping, failure threshold |
 | Worker options | heartbeat must be shorter than the lease, positive concurrency, non-blank orchestrator address |
 
@@ -517,21 +743,21 @@ guards would otherwise prevent — the validator must still catch them.
 
 ---
 
-## 8. Build & run
+## 9. Build & run
 
 ```bash
 export PATH="$HOME/.dotnet:$PATH"
 cd dagforge
 
 dotnet build Dagforge.sln -c Release
-dotnet test  Dagforge.sln -c Release   # 119 run, 8 skipped without a database
+dotnet test  Dagforge.sln -c Release   # 128 run, 10 skipped without a database
 ```
 
 Both complete with **0 warnings, 0 errors** (nullable warnings are promoted to
 errors via `Directory.Build.props`); `dotnet format --verify-no-changes` is
 clean.
 
-### 8.1 Database: Neon (or local PostgreSQL)
+### 9.1 Database: Neon (or local PostgreSQL)
 
 Create a project and copy the **pooled** connection string from the Neon
 console (or use `neon projects create` / `neon connection-string`):
@@ -550,23 +776,33 @@ Both the `postgresql://` URL form and the Npgsql key/value form are accepted;
 The same value can be supplied as `ConnectionStrings:Dagforge` or
 `DATABASE_URL`. Local PostgreSQL works identically with a key/value string.
 
-### 8.2 Run the control plane and a worker
+### 9.2 Run the control plane and a worker
 
 ```bash
-# terminal 1 — gRPC on :5051 (HTTP/2), SignalR + health on :5050
+# terminal 1 — REST + dashboard on :5050, gRPC on :5051
 dotnet run --project src/Dagforge.Api
 
-# terminal 2 — seeds a diamond DAG with one 20%-flaky job
+# terminal 2 — optional: seed the demo DAG directly in SQL
 psql "$DAGFORGE_CONNECTION" -f scripts/seed-demo.sql
+
+# terminal 3 — concurrent worker (simulated tasks)
 dotnet run --project src/Dagforge.Worker
 ```
 
 The API exposes:
 
+* `http://localhost:5050/` — the live dashboard. It pre-fills a diamond DAG;
+  **Create workflow** → **Trigger run** starts an execution and renders it.
 * `GET http://localhost:5050/health` — process + database reachability.
+* `http://localhost:5050/api/workflows` and `/api/runs/{runId}` — REST control
+  plane (see section 7.1).
 * `http://localhost:5050/hubs/executions` — SignalR hub; call `JoinRun(runId)`
   to receive `ExecutionLog` and `JobCompleted` events for one run.
 * gRPC reflection on `:5051` (for example `grpcurl -plaintext localhost:5051 list`).
+
+The API applies pending EF migrations on startup unless
+`DAGFORGE_AUTO_MIGRATE=false` is set, so a fresh database needs no manual
+`dotnet ef database update` for a local run.
 
 Expected worker output:
 
@@ -585,7 +821,7 @@ Polling, lease length, heartbeat cadence, default duration and concurrency are
 configurable through `Worker:*` settings or `Worker__…` environment variables;
 see `.env.example`.
 
-### 8.3 Integration tests
+### 9.3 Integration tests
 
 The PostgreSQL tests truncate every table, so point them at a **disposable**
 database — the safest option is a separate Neon branch:
@@ -593,20 +829,21 @@ database — the safest option is a separate Neon branch:
 ```bash
 neon branches create --name test
 export DAGFORGE_TEST_DB="postgresql://user:password@ep-yyyy-pooler.c-2.<region>.aws.neon.tech/dagforge?sslmode=require&channel_binding=require"
-dotnet test Dagforge.sln           # 127 run, 0 skipped
+dotnet test Dagforge.sln           # 138 run, 0 skipped
 ```
 
-Without the variable the eight database facts are reported as skipped, which
+Without the variable the ten database facts are reported as skipped, which
 keeps the default suite dependency-free.
 
 ---
 
-## 9. Next phase
+## 10. Next phase
 
-1. REST endpoints for definitions, runs, and manual triggers (reusing the same
-   `Result<T>` → HTTP mapping).
-2. Scheduled runs from `CronSchedule`, plus cancellation that skips in-flight
-   executions and revokes their leases.
-3. Worker authentication (mTLS or signed worker tokens) and per-run output
-   retention.
-4. Container packaging and a compose file (API + N workers + PostgreSQL).
+1. Cron scheduling: a hosted scheduler that turns due `CronSchedule` values into
+   runs exactly once, even with several API replicas.
+2. `POST /api/runs/{runId}/cancel`: revoke leases, skip in-flight executions and
+   let workers observe cancellation at the next heartbeat.
+3. Worker authentication (mTLS or signed worker tokens) and an opt-in real
+   shell runner behind a sandbox, keeping simulation the default.
+4. Observability and retention: OpenTelemetry traces/metrics, per-run log
+   pagination, and a configurable retention window.
