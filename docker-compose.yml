@@ -1,0 +1,72 @@
+name: dagforge
+
+# Local, self-contained demonstration of the distributed control plane.
+#
+#   docker compose up --build
+#
+# UI + REST   http://localhost:5050
+# gRPC        localhost:5051
+# PostgreSQL  localhost:5432
+#
+# The worker service declares `deploy.replicas: 3`. Compose v2 creates three
+# containers from it, so a single run can demonstrate concurrent leasing.
+# If your Compose version ignores `deploy.replicas`, use:
+#   docker compose up --build --scale orchestrator-worker=3
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: dagforge
+      POSTGRES_USER: dagforge
+      POSTGRES_PASSWORD: dagforge
+    ports:
+      - "5432:5432"
+    volumes:
+      - dagforge-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dagforge -d dagforge"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  orchestrator-api:
+    build:
+      context: .
+      dockerfile: src/Dagforge.Api/Dockerfile
+    image: dagforge-api:local
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      DAGFORGE_AUTO_MIGRATE: "true"
+      DAGFORGE_CONNECTION: "Host=postgres;Port=5432;Database=dagforge;Username=dagforge;Password=dagforge"
+    ports:
+      - "5050:5050"
+      - "5051:5051"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  orchestrator-worker:
+    build:
+      context: .
+      dockerfile: src/Dagforge.Worker/Dockerfile
+    image: dagforge-worker:local
+    environment:
+      Worker__OrchestratorAddress: "http://orchestrator-api:5051"
+      Worker__MaxConcurrentTasks: "2"
+      Worker__LeaseSeconds: "60"
+      Worker__HeartbeatSeconds: "5"
+      Worker__PollIntervalMilliseconds: "500"
+      Worker__DefaultTaskDurationSeconds: "3"
+    depends_on:
+      - orchestrator-api
+    deploy:
+      replicas: 3
+    init: true
+    restart: unless-stopped
+
+volumes:
+  dagforge-postgres:

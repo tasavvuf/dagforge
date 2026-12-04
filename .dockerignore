@@ -1,0 +1,16 @@
+# Keep the build context small and deterministic.
+**/bin/
+**/obj/
+**/TestResults/
+.git/
+.vs/
+.vscode/
+.idea/
+.env
+.env.*
+!.env.example
+*.user
+*.log
+README.md
+tests/
+artifacts/
