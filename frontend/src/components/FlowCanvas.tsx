@@ -18,7 +18,7 @@ interface Props {
   nodes: DagNode[];
   edges: Edge[];
   validation: GraphValidation;
-  /** A selected run makes the canvas an inspector rather than an editor. */
+  /** Disables graph mutations while keeping the canvas interactive. */
   readOnly: boolean;
   onNodesChange: OnNodesChange<DagNode>;
   onEdgesChange: OnEdgesChange;
@@ -81,7 +81,7 @@ function Canvas({
         onNodeClick={(_, node) => onSelectNode(node.id)}
         onPaneClick={() => onSelectNode(null)}
         fitView
-        fitViewOptions={{ padding: 0.18, maxZoom: 1 }}
+        fitViewOptions={{ padding: "10%", maxZoom: 1 }}
         minZoom={0.15}
         maxZoom={1.75}
         nodesDraggable={!readOnly}
@@ -124,7 +124,11 @@ function Canvas({
           <span>Auto-Layout</span>
         </button>
 
-        <button type="button" onClick={() => fitView({ padding: 0.18, duration: 320 })} title="Fit the graph to the viewport">
+        <button
+          type="button"
+          onClick={() => fitView({ padding: "10%", maxZoom: 1, duration: 320 })}
+          title="Fit the graph to the viewport"
+        >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <path d="M4 9V5a1 1 0 0 1 1-1h4M20 9V5a1 1 0 0 0-1-1h-4M4 15v4a1 1 0 0 0 1 1h4M20 15v4a1 1 0 0 1-1 1h-4" />
           </svg>
