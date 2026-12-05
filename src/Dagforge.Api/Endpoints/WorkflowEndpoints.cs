@@ -44,6 +44,10 @@ public static class WorkflowEndpoints
             .WithName("GetWorkflow")
             .WithSummary("Load one workflow definition with its jobs.");
 
+        group.MapPut("/workflows/{definitionId:guid}", UpdateWorkflowAsync)
+            .WithName("UpdateWorkflow")
+            .WithSummary("Replace the name, schedule, nodes and edges of an owned workflow.");
+
         group.MapPost("/workflows/{definitionId:guid}/trigger", TriggerWorkflowAsync)
             .WithName("TriggerWorkflow")
             .WithSummary("Instantiate a run and unlock its root jobs.");
@@ -127,6 +131,24 @@ public static class WorkflowEndpoints
             run => Results.Created(
                 $"/api/runs/{run.Id}",
                 WorkflowResponseMapper.ToResponse(run)),
+            ToProblem);
+    }
+
+    private static async Task<IResult> UpdateWorkflowAsync(
+        Guid definitionId,
+        CreateWorkflowRequest request,
+        ClaimsPrincipal user,
+        WorkflowManagementService workflows,
+        CancellationToken cancellationToken)
+    {
+        var result = await workflows.UpdateDefinitionAsync(
+            definitionId,
+            WorkflowResponseMapper.ToDraft(request),
+            CurrentUser.OwnerId(user),
+            cancellationToken);
+
+        return result.Match<IResult>(
+            definition => Results.Ok(WorkflowResponseMapper.ToResponse(definition)),
             ToProblem);
     }
 

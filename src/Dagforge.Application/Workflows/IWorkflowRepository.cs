@@ -16,6 +16,13 @@ public interface IWorkflowRepository
     /// <summary>Stores a newly created definition and its jobs.</summary>
     Task AddDefinitionAsync(WorkflowDefinition definition, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Persists in-place edits to a definition loaded through
+    /// <c>FindDefinitionAsync(Guid, string, CancellationToken)</c>, deleting jobs
+    /// the aggregate dropped.
+    /// </summary>
+    Task UpdateDefinitionAsync(WorkflowDefinition definition, CancellationToken cancellationToken = default);
+
     /// <summary>Loads a definition with its jobs, or <see langword="null"/> when it does not exist.</summary>
     Task<WorkflowDefinition?> FindDefinitionAsync(Guid definitionId, CancellationToken cancellationToken = default);
 

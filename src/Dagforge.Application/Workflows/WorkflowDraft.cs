@@ -21,12 +21,18 @@ public sealed record WorkflowDraft(
 /// <param name="MaxRetries">Additional attempts after the first failure.</param>
 /// <param name="TimeoutSeconds">Execution timeout in seconds.</param>
 /// <param name="DependsOn">Parent task keys.</param>
+/// <param name="Id">
+/// Identifier of the persisted job this draft edits, when the caller knows it.
+/// Updates match on it first so re-keying a job keeps its run history; create
+/// requests leave it <see langword="null"/>.
+/// </param>
 public sealed record JobDraft(
     string? TaskKey,
     string? CommandPayload,
     int MaxRetries,
     int TimeoutSeconds,
-    IReadOnlyList<string> DependsOn);
+    IReadOnlyList<string> DependsOn,
+    Guid? Id = null);
 
 /// <summary>Stable errors produced by workflow management use cases.</summary>
 public static class WorkflowErrors

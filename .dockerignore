@@ -14,3 +14,9 @@
 README.md
 tests/
 artifacts/
+
+# The dashboard is rebuilt inside the image from frontend/.
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+src/Dagforge.Api/wwwroot/

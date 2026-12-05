@@ -17,12 +17,17 @@ public sealed record CreateWorkflowRequest(
 /// <param name="MaxRetries">Additional attempts after the first failure.</param>
 /// <param name="TimeoutSeconds">Execution timeout in seconds.</param>
 /// <param name="DependsOn">Parent task keys.</param>
+/// <param name="Id">
+/// Identifier of the stored job this node edits. Updates send it so re-keying
+/// a node keeps its run history; create requests omit it.
+/// </param>
 public sealed record CreateJobRequest(
     string? TaskKey,
     JsonElement? CommandPayload,
     int MaxRetries,
     int TimeoutSeconds,
-    IReadOnlyList<string>? DependsOn);
+    IReadOnlyList<string>? DependsOn,
+    Guid? Id = null);
 
 /// <summary>Compact definition row used by the dashboard picker.</summary>
 public sealed record WorkflowSummaryResponse(

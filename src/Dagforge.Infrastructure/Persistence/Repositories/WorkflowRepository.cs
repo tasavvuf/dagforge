@@ -28,6 +28,29 @@ public sealed class WorkflowRepository(DagforgeDbContext dbContext) : IWorkflowR
     }
 
     /// <inheritdoc />
+    public async Task UpdateDefinitionAsync(
+        WorkflowDefinition definition,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+
+        // FindDefinitionAsync loads the jobs tracked, and the aggregate only
+        // ever shrinks its private list. Jobs dropped from the list would stay
+        // tracked and untouched, so delete them explicitly; new jobs and edited
+        // columns are picked up by EF's normal change detection.
+        var kept = definition.Jobs.ToHashSet();
+        foreach (var entry in dbContext.ChangeTracker.Entries<JobDefinition>().ToList())
+        {
+            if (entry.Entity.WorkflowDefinitionId == definition.Id && !kept.Contains(entry.Entity))
+            {
+                dbContext.Remove(entry.Entity);
+            }
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <inheritdoc />
     public Task<WorkflowDefinition?> FindDefinitionAsync(
         Guid definitionId,
         CancellationToken cancellationToken = default) =>

@@ -4,6 +4,15 @@
 # service can host the whole control plane. Render routes public traffic to
 # $PORT; the worker talks to the API over loopback on 5051 (h2c gRPC).
 
+# ---- web build --------------------------------------------------------------
+# Build the React dashboard into the API's wwwroot so dotnet publish ships it.
+FROM node:22-alpine AS web
+WORKDIR /src
+COPY frontend/package.json frontend/package-lock.json ./frontend/
+RUN cd frontend && npm ci
+COPY frontend/ ./frontend/
+RUN cd frontend && npm run build
+
 # ---- build -----------------------------------------------------------------
 FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
 WORKDIR /src
@@ -21,6 +30,7 @@ RUN dotnet restore src/Dagforge.Api/Dagforge.Api.csproj \
     && dotnet restore src/Dagforge.Worker/Dagforge.Worker.csproj
 
 COPY src/ src/
+COPY --from=web /src/src/Dagforge.Api/wwwroot src/Dagforge.Api/wwwroot
 RUN dotnet publish src/Dagforge.Api/Dagforge.Api.csproj \
         --configuration Release \
         --output /app/api \

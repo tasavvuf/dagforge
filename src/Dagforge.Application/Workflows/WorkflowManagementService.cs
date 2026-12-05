@@ -40,6 +40,85 @@ public sealed class WorkflowManagementService(
             return Result.Failure<WorkflowDefinition>(DomainErrors.Definition.NameRequired());
         }
 
+        var buildResult = BuildDefinition(draft, ownerId, timeProvider.GetUtcNow());
+        if (buildResult.IsFailure)
+        {
+            return buildResult;
+        }
+
+        await repository.AddDefinitionAsync(buildResult.Value, cancellationToken);
+        return buildResult;
+    }
+
+    /// <summary>
+    /// Replaces the name, schedule, nodes and edges of an owned definition.
+    /// </summary>
+    /// <remarks>
+    /// The incoming graph is built and validated on a throwaway aggregate
+    /// first, so a rejected draft never leaves the persisted one half-edited.
+    /// Jobs are then matched to the stored rows by identifier (falling back to
+    /// task key) which keeps a re-keyed job's execution history intact.
+    /// </remarks>
+    /// <param name="definitionId">Definition to update.</param>
+    /// <param name="draft">Normalized replacement graph.</param>
+    /// <param name="ownerId">Authenticated owner; defaults to the system owner.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public async Task<Result<WorkflowDefinition>> UpdateDefinitionAsync(
+        Guid definitionId,
+        WorkflowDraft? draft,
+        string? ownerId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (draft is null)
+        {
+            return Result.Failure<WorkflowDefinition>(DomainErrors.Definition.NameRequired());
+        }
+
+        if (draft.Jobs is null || draft.Jobs.Count == 0)
+        {
+            return Result.Failure<WorkflowDefinition>(WorkflowErrors.NoJobs());
+        }
+
+        var definition = await repository.FindDefinitionAsync(
+            definitionId,
+            WorkflowDefinition.NormalizeOwnerId(ownerId),
+            cancellationToken);
+        if (definition is null)
+        {
+            return Result.Failure<WorkflowDefinition>(WorkflowErrors.DefinitionNotFound(definitionId));
+        }
+
+        var buildResult = BuildDefinition(draft, definition.OwnerId, timeProvider.GetUtcNow());
+        if (buildResult.IsFailure)
+        {
+            return buildResult;
+        }
+
+        var applyResult = ApplyDefinition(definition, draft);
+        if (applyResult.IsFailure)
+        {
+            return Result.Failure<WorkflowDefinition>(applyResult.Error!);
+        }
+
+        var validation = dagValidationService.Validate(definition);
+        if (validation.IsFailure)
+        {
+            return Result.Failure<WorkflowDefinition>(validation.Error!);
+        }
+
+        await repository.UpdateDefinitionAsync(definition, cancellationToken);
+        return Result.Success(definition);
+    }
+
+    /// <summary>
+    /// Assembles and validates a complete aggregate from an untrusted draft
+    /// without touching persistence.
+    /// </summary>
+    private Result<WorkflowDefinition> BuildDefinition(
+        WorkflowDraft draft,
+        string? ownerId,
+        DateTimeOffset now)
+    {
         if (draft.Jobs is null || draft.Jobs.Count == 0)
         {
             return Result.Failure<WorkflowDefinition>(WorkflowErrors.NoJobs());
@@ -48,7 +127,7 @@ public sealed class WorkflowManagementService(
         var definitionResult = WorkflowDefinition.Create(
             draft.Name,
             draft.CronSchedule,
-            timeProvider.GetUtcNow(),
+            now,
             ownerId);
 
         if (definitionResult.IsFailure)
@@ -103,13 +182,171 @@ public sealed class WorkflowManagementService(
         }
 
         var validation = dagValidationService.Validate(definition);
-        if (validation.IsFailure)
+        return validation.IsFailure
+            ? Result.Failure<WorkflowDefinition>(validation.Error!)
+            : Result.Success(definition);
+    }
+
+    /// <summary>
+    /// Reconciles a validated draft onto the stored aggregate in place.
+    /// </summary>
+    private static Result ApplyDefinition(WorkflowDefinition definition, WorkflowDraft draft)
+    {
+        var rename = definition.Rename(draft.Name);
+        if (rename.IsFailure)
         {
-            return Result.Failure<WorkflowDefinition>(validation.Error!);
+            return rename;
         }
 
-        await repository.AddDefinitionAsync(definition, cancellationToken);
-        return Result.Success(definition);
+        var schedule = definition.SetCronSchedule(draft.CronSchedule);
+        if (schedule.IsFailure)
+        {
+            return schedule;
+        }
+
+        var existingById = definition.Jobs.ToDictionary(job => job.Id);
+        var existingByKey = new Dictionary<string, JobDefinition>(StringComparer.OrdinalIgnoreCase);
+        foreach (var job in definition.Jobs)
+        {
+            existingByKey[job.TaskKey] = job;
+        }
+
+        // Match each incoming node to a stored job: an explicit id wins, then
+        // the task key, so callers without ids still behave like a rename-free
+        // edit. Unmatched drafts are new jobs.
+        var matches = new List<(JobDraft Draft, JobDefinition Job)>();
+        var claimed = new HashSet<JobDefinition>();
+        var incomingKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var jobDraft in draft.Jobs)
+        {
+            var key = jobDraft.TaskKey?.Trim() ?? string.Empty;
+            if (!incomingKeys.Add(key))
+            {
+                return Result.Failure(DomainErrors.Definition.TaskKeyDuplicate(key));
+            }
+
+            JobDefinition? matched = null;
+            if (jobDraft.Id is { } id && existingById.TryGetValue(id, out var byId))
+            {
+                matched = byId;
+            }
+            else if (existingByKey.TryGetValue(key, out var byKey))
+            {
+                matched = byKey;
+            }
+
+            if (matched is null)
+            {
+                continue;
+            }
+
+            if (!claimed.Add(matched))
+            {
+                return Result.Failure(DomainErrors.Definition.TaskKeyDuplicate(key));
+            }
+
+            matches.Add((jobDraft, matched));
+        }
+
+        // Detach every edge first: a rename may swap two task keys, so the
+        // rebuild must not depend on the current ordering.
+        foreach (var job in definition.Jobs)
+        {
+            foreach (var parentId in job.DependencyIds.ToArray())
+            {
+                job.RemoveDependency(parentId);
+            }
+        }
+
+        // Drop the jobs the draft no longer declares. Nothing depends on them
+        // now, which is the precondition RemoveJob enforces.
+        foreach (var job in definition.Jobs.ToArray())
+        {
+            if (claimed.Contains(job))
+            {
+                continue;
+            }
+
+            var remove = definition.RemoveJob(job.Id);
+            if (remove.IsFailure)
+            {
+                return remove;
+            }
+        }
+
+        foreach (var (jobDraft, job) in matches)
+        {
+            var key = jobDraft.TaskKey!.Trim();
+            if (!string.Equals(job.TaskKey, key, StringComparison.Ordinal))
+            {
+                var rekey = job.RenameTaskKey(key);
+                if (rekey.IsFailure)
+                {
+                    return rekey;
+                }
+            }
+
+            var policy = job.UpdateExecutionPolicy(jobDraft.MaxRetries, jobDraft.TimeoutSeconds);
+            if (policy.IsFailure)
+            {
+                return policy;
+            }
+
+            var payload = job.UpdateCommandPayload(jobDraft.CommandPayload);
+            if (payload.IsFailure)
+            {
+                return payload;
+            }
+        }
+
+        foreach (var jobDraft in draft.Jobs)
+        {
+            if (matches.Any(match => match.Draft == jobDraft))
+            {
+                continue;
+            }
+
+            var added = definition.AddJob(
+                jobDraft.TaskKey,
+                jobDraft.CommandPayload,
+                jobDraft.MaxRetries,
+                jobDraft.TimeoutSeconds);
+            if (added.IsFailure)
+            {
+                return added;
+            }
+        }
+
+        // Every task key is final now, so the edges can be resolved in one pass.
+        var byTaskKey = new Dictionary<string, JobDefinition>(StringComparer.OrdinalIgnoreCase);
+        foreach (var job in definition.Jobs)
+        {
+            byTaskKey[job.TaskKey] = job;
+        }
+
+        foreach (var jobDraft in draft.Jobs)
+        {
+            var child = byTaskKey[jobDraft.TaskKey!.Trim()];
+            foreach (var parentTaskKey in jobDraft.DependsOn ?? [])
+            {
+                var normalizedParent = parentTaskKey?.Trim();
+                if (string.IsNullOrEmpty(normalizedParent)
+                    || !byTaskKey.TryGetValue(normalizedParent, out var parent))
+                {
+                    return Result.Failure(
+                        WorkflowErrors.DependencyNotFound(child.TaskKey, normalizedParent));
+                }
+
+                var edge = child.AddDependency(parent.Id);
+                if (edge.IsFailure)
+                {
+                    return edge;
+                }
+            }
+        }
+
+        return Result.Success();
     }
 
     /// <summary>

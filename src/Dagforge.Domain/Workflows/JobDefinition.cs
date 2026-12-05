@@ -170,6 +170,50 @@ public sealed class JobDefinition
             "job.dependency.missing",
             $"Job '{TaskKey}' does not depend on '{parentJobDefinitionId}'."));
 
+    /// <summary>
+    /// Re-keys the job after re-validating the slug.
+    /// </summary>
+    /// <remarks>
+    /// Uniqueness within the workflow is an aggregate-level rule, so it is
+    /// checked by <c>WorkflowManagementService</c> against the whole incoming
+    /// graph rather than here. Keeping the identifier stable across a rename is
+    /// what lets existing runs keep their execution history.
+    /// </remarks>
+    /// <param name="taskKey">New task key.</param>
+    public Result RenameTaskKey(string? taskKey)
+    {
+        var keyResult = NormalizeTaskKey(taskKey);
+        if (keyResult.IsFailure)
+        {
+            return Result.Failure(keyResult.Error!);
+        }
+
+        TaskKey = keyResult.Value;
+        return Result.Success();
+    }
+
+    /// <summary>Replaces the retry budget and the hard execution timeout.</summary>
+    /// <param name="maxRetries">Additional attempts after the first failure.</param>
+    /// <param name="timeoutSeconds">Execution timeout in seconds.</param>
+    public Result UpdateExecutionPolicy(int maxRetries, int timeoutSeconds)
+    {
+        if (maxRetries is < 0 or > MaxRetriesLimit)
+        {
+            return Result.Failure(
+                DomainErrors.Definition.RetriesOutOfRange(0, MaxRetriesLimit));
+        }
+
+        if (timeoutSeconds is < MinTimeoutSeconds or > MaxTimeoutSeconds)
+        {
+            return Result.Failure(
+                DomainErrors.Definition.TimeoutOutOfRange(MinTimeoutSeconds, MaxTimeoutSeconds));
+        }
+
+        MaxRetries = maxRetries;
+        TimeoutSeconds = timeoutSeconds;
+        return Result.Success();
+    }
+
     /// <summary>Replaces the command payload after re-validating it as a JSON object.</summary>
     /// <param name="commandPayload">New JSON payload.</param>
     public Result UpdateCommandPayload(string? commandPayload)

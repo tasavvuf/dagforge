@@ -201,8 +201,81 @@ public sealed class WorkflowManagementServiceTests
         error.Type.Should().Be(ErrorType.NotFound);
     }
 
+    [Fact]
+    public async Task UpdateDefinitionAsync_RekeysAJobWithoutLosingItsIdentity()
+    {
+        var created = (await _service.CreateDefinitionAsync(
+            new WorkflowDraft("editable", null, [Job("build"), Job("test", "build")]),
+            ownerId: "owner-a")).AssertSuccess();
+        var buildId = created.Jobs.Single(job => job.TaskKey == "build").Id;
+
+        var updated = (await _service.UpdateDefinitionAsync(
+            created.Id,
+            new WorkflowDraft(
+                "editable-renamed",
+                "*/5 * * * *",
+                [
+                    JobDraftWithId("compile", Payload, 0, 60, [], buildId),
+                    JobDraftWithId("test", Payload, 1, 90, ["compile"]),
+                ]),
+            ownerId: "owner-a")).AssertSuccess();
+
+        updated.Name.Should().Be("editable-renamed");
+        updated.CronSchedule.Should().Be("*/5 * * * *");
+        updated.Jobs.Should().ContainSingle(job => job.TaskKey == "compile").Which.Id.Should().Be(buildId);
+        updated.Jobs.Single(job => job.TaskKey == "test").MaxRetries.Should().Be(1);
+        updated.Jobs.Single(job => job.TaskKey == "test").TimeoutSeconds.Should().Be(90);
+        updated.Jobs.Should().NotContain(job => job.TaskKey == "build");
+    }
+
+    [Fact]
+    public async Task UpdateDefinitionAsync_RejectsACycle()
+    {
+        var created = (await _service.CreateDefinitionAsync(
+            new WorkflowDraft("cycle-check", null, [Job("a"), Job("b", "a")]),
+            ownerId: "owner-a")).AssertSuccess();
+
+        var error = (await _service.UpdateDefinitionAsync(
+            created.Id,
+            new WorkflowDraft(
+                "cycle-check",
+                null,
+                [Job("a", "b"), Job("b", "a")]),
+            ownerId: "owner-a")).AssertFailure();
+
+        error.Type.Should().Be(ErrorType.Validation);
+        var stored = (await _service.GetDefinitionAsync(created.Id, "owner-a")).AssertSuccess();
+        stored.Jobs.Single(job => job.TaskKey == "a").DependencyIds.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task UpdateDefinitionAsync_ReturnsNotFoundForAnotherUsersDefinition()
+    {
+        var created = (await _service.CreateDefinitionAsync(
+            new WorkflowDraft("private-update", null, [Job("build")]),
+            ownerId: "owner-a")).AssertSuccess();
+
+        var error = (await _service.UpdateDefinitionAsync(
+            created.Id,
+            new WorkflowDraft("private-update", null, [Job("build"), Job("test", "build")]),
+            ownerId: "owner-b")).AssertFailure();
+
+        error.Code.Should().Be("workflow.not-found");
+        var stored = (await _service.GetDefinitionAsync(created.Id, "owner-a")).AssertSuccess();
+        stored.Jobs.Should().ContainSingle();
+    }
+
     private static JobDraft Job(string taskKey, params string[] dependsOn) =>
         new(taskKey, Payload, MaxRetries: 0, TimeoutSeconds: 60, dependsOn);
+
+    private static JobDraft JobDraftWithId(
+        string taskKey,
+        string payload,
+        int maxRetries,
+        int timeoutSeconds,
+        string[] dependsOn,
+        Guid? id = null) =>
+        new(taskKey, payload, maxRetries, timeoutSeconds, dependsOn, id);
 
     private sealed class InMemoryWorkflowRepository : IWorkflowRepository
     {
@@ -210,6 +283,14 @@ public sealed class WorkflowManagementServiceTests
         public Dictionary<Guid, WorkflowRun> Runs { get; } = [];
 
         public Task AddDefinitionAsync(
+            WorkflowDefinition definition,
+            CancellationToken cancellationToken = default)
+        {
+            Definitions[definition.Id] = definition;
+            return Task.CompletedTask;
+        }
+
+        public Task UpdateDefinitionAsync(
             WorkflowDefinition definition,
             CancellationToken cancellationToken = default)
         {

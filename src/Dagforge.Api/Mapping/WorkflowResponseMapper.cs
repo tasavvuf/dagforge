@@ -23,7 +23,8 @@ public static class WorkflowResponseMapper
                 ResolvePayload(job.CommandPayload),
                 job.MaxRetries,
                 job.TimeoutSeconds,
-                job.DependsOn ?? []))
+                job.DependsOn ?? [],
+                job.Id))
             .ToArray();
 
         return new WorkflowDraft(request.Name, request.CronSchedule, jobs);

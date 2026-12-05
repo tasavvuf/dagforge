@@ -7,6 +7,12 @@ TestResults/
 *.coverage
 coverage*.xml
 
+# Frontend build output (Vercel and the Docker images rebuild it)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+src/Dagforge.Api/wwwroot/
+
 # IDE
 .vs/
 .vscode/
