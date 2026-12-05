@@ -388,7 +388,8 @@ pre,
 /* --- Top header ---------------------------------------------------------- */
 
 .topbar {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 12px;
   height: var(--header-h);
@@ -550,6 +551,8 @@ pre,
 
 .run-select {
   position: relative;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .run-select > button {
@@ -557,7 +560,8 @@ pre,
   align-items: center;
   gap: 7px;
   height: 28px;
-  max-width: 260px;
+  max-width: 100%;
+  min-width: 0;
   padding: 0 9px;
   background: var(--card);
   border: 1px solid var(--border-control);
@@ -574,6 +578,7 @@ pre,
 .run-select .run-select-label {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1652,12 +1657,38 @@ pre,
    Responsive
    ========================================================================== */
 
+@media (max-width: 1200px) {
+  .topbar {
+    gap: 8px;
+  }
+
+  .topbar-right {
+    gap: 6px;
+  }
+
+  .conn-label {
+    display: none;
+  }
+}
+
 @media (max-width: 1100px) {
   .user-meta {
     display: none;
   }
 
   .legend {
+    display: none;
+  }
+}
+
+@media (max-width: 1000px) {
+  .btn-save {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .btn-save .btn-label {
     display: none;
   }
 }

@@ -9,8 +9,9 @@ execution plan and exposes the same domain engine through four surfaces:
 * a **REST control plane** for definitions, manual triggers and run inspection;
 * a **gRPC worker fleet** that claims work with `FOR UPDATE SKIP LOCKED`;
 * a **SignalR live-log hub** grouped per workflow run;
-* a **multi-workflow dashboard** with Neon Auth sign-in, a searchable workflow
-  sidebar, DAG builder, run history, and a live execution terminal.
+* a **React + Vite workspace** with Neon Auth sign-in, a header workflow
+  switcher, an interactive React Flow DAG editor, run history, and a live
+  execution inspector.
 
 > **Status: Phase 5 complete.**
 > Phase 1 (domain model, DAG algorithms, execution planner) and Phase 2
@@ -19,7 +20,8 @@ execution plan and exposes the same domain engine through four surfaces:
 > a concurrent worker node. Phase 4 adds the REST API, a live DAG visualizer,
 > multi-stage Dockerfiles and a Compose stack with **PostgreSQL 17 + one API +
 > three worker replicas**. Phase 5 adds Managed Better Auth (Neon Auth) with
-> per-user workflow isolation, a multi-workflow UI and an idempotent demo seed.
+> per-user workflow isolation, a React Flow DAG editor, run history, a live
+> execution inspector and an idempotent demo seed.
 
 ## Quick start (Docker Compose)
 
@@ -39,8 +41,8 @@ node deploy/seed/seed-demo.mjs
 ```
 
 Then sign in with one of the accounts below. Each account only sees its own
-workflows. Select a workflow in the sidebar, open **Run workflow**, and watch
-the Mermaid DAG colour in as the three worker containers stream logs over
+workflows. Pick a workflow in the header switcher and press **▶ Run**; the
+React Flow canvas colours in as the three worker containers stream logs over
 SignalR.
 
 ### Demo accounts
@@ -61,9 +63,9 @@ If your Compose version ignores `deploy.replicas`, use:
 docker compose up --build --scale orchestrator-worker=3
 ```
 
-| Live DAG | Live execution terminal |
+| DAG editor | Execution inspector |
 | --- | --- |
-| ![Dagforge live DAG](docs/screenshots/live-dag.jpg) | ![Dagforge execution terminal](docs/screenshots/live-terminal.jpg) |
+| ![Dagforge DAG editor](docs/screenshots/live-dag.jpg) | ![Dagforge execution inspector](docs/screenshots/live-terminal.jpg) |
 
 ---
 
@@ -82,6 +84,15 @@ dagforge/
 ├── deploy/
 │   ├── render/                    # single-image API + worker for Render
 │   └── seed/seed-demo.mjs         # auth-aware demo accounts + workflows
+├── frontend/                      # React + Vite dashboard
+│   ├── index.html
+│   ├── package.json
+│   ├── vite.config.ts             # builds into src/Dagforge.Api/wwwroot
+│   └── src/
+│       ├── App.tsx                # catalog, draft, runs, SignalR, shortcuts
+│       ├── styles.css             # hairline dark design system
+│       ├── components/            # TopBar, FlowCanvas, DagNode, Inspector, ...
+│       └── lib/                   # api, auth, config, dag, format, signalr, toast
 ├── src/
 │   ├── Dagforge.Domain/           # zero NuGet dependencies
 │   │   ├── Primitives/
@@ -554,6 +565,7 @@ requires a Managed Better Auth bearer token and is scoped to the token's
 | `POST` | `/api/workflows` | `201` | Validate a JSON DAG, persist it under the caller and return it |
 | `GET` | `/api/workflows` | `200` | List only the caller's definitions (newest first) |
 | `GET` | `/api/workflows/{id}` | `200` | Load one owned definition with jobs and resolved edges |
+| `PUT` | `/api/workflows/{id}` | `200` | Replace an owned definition in place, keeping matched job ids |
 | `POST` | `/api/workflows/{id}/trigger` | `201` | Create a run, snapshot retry policies and unlock root jobs |
 | `GET` | `/api/workflows/{id}/runs` | `200` | Recent runs of an owned definition, newest first |
 | `GET` | `/api/runs/{runId}` | `200` | Full run, per-node state, edges and aggregate counts |
@@ -812,7 +824,7 @@ NEON_AUTH_BASE_URL=https://ep-square-frog-bk6qmqxb.neonauth.c-2.ap-southeast-2.a
 The issuer and audience are derived from that URL's origin and the JWKS is
 fetched from `<base>/.well-known/jwks.json`. If the variable is missing, the
 API fails closed: `/api` and `/hubs` return `401`, while `/health` and the
-static dashboard stay reachable.
+dashboard bundle stay reachable.
 
 Deploy order:
 
@@ -939,7 +951,7 @@ export NEON_AUTH_BASE_URL="https://ep-square-frog-bk6qmqxb.neonauth.c-2.ap-south
 ```
 
 Without it, `/api` and `/hubs` return `401` (fail closed); `/health` and the
-static dashboard remain reachable. The auth issuer and audience are the URL
+dashboard bundle remain reachable. The auth issuer and audience are the URL
 origin, and the EdDSA signing key is read from
 `<base>/.well-known/jwks.json`.
 

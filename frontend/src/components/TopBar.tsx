@@ -119,16 +119,17 @@ export function TopBar(props: Props) {
         {dirty ? (
           <button
             type="button"
-            className="btn"
+            className="btn btn-save"
             onClick={onSave}
             disabled={saving}
+            aria-label="Save DAG"
             title="Save DAG changes (⌘S)"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
               <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z" />
               <path d="M17 21v-8H7v8M7 3v5h8" />
             </svg>
-            Save DAG
+            <span className="btn-label">Save DAG</span>
           </button>
         ) : null}
 
@@ -145,9 +146,14 @@ export function TopBar(props: Props) {
           Run
         </button>
 
-        <span className={`conn ${connection}`}>
+        <span
+          className={`conn ${connection}`}
+          title={`Live execution feed: ${connection}`}
+        >
           <span className="dot" aria-hidden="true" />
-          {connection === "live" ? "live" : connection === "connecting" ? "syncing" : "offline"}
+          <span className="conn-label">
+            {connection === "live" ? "live" : connection === "connecting" ? "syncing" : "offline"}
+          </span>
         </span>
 
         <span className="topbar-sep" aria-hidden="true" />
