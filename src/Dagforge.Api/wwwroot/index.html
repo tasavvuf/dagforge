@@ -3,1000 +3,411 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Dagforge · live DAG</title>
+  <title>Dagforge · DAG control plane</title>
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="description" content="Dagforge is a distributed DAG orchestrator with live execution logs, leases and a Mermaid control plane." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%237c9cff'/%3E%3Cpath d='M9 8h7l7 8-7 8H9l7-8z' fill='%230b0f17'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://cdn.jsdelivr.net" />
-  <style>
-    :root {
-      color-scheme: dark;
-      --bg: #1c1c1c;
-      --bg-deep: #141414;
-      --panel: #242424;
-      --panel-2: #2a2a2a;
-      --border: #3a3a3a;
-      --text: #e9edf2;
-      --muted: #9aa4b2;
-      --accent: #7c9cff;
-      --blocked: #48566b;
-      --ready: #d97706;
-      --running: #2563eb;
-      --succeeded: #059669;
-      --failed: #dc2626;
-      --skipped: #4b5563;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-    }
-
-    * { box-sizing: border-box; }
-
-    html, body { height: 100%; }
-
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--text);
-      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-    }
-
-    header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      padding: 0 22px;
-      height: 64px;
-      flex: 0 0 64px;
-      border-bottom: 1px solid var(--border);
-      background: linear-gradient(180deg, #242424 0%, #1f1f1f 100%);
-    }
-
-    .brand { display: flex; align-items: baseline; gap: 12px; }
-    .brand h1 { font-size: 20px; margin: 0; letter-spacing: 0.02em; }
-    .brand span { color: var(--muted); font-size: 13px; }
-    .brand .mark {
-      display: inline-flex; align-items: center; justify-content: center;
-      width: 30px; height: 30px; border-radius: 9px;
-      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
-      color: white; font-weight: 700; font-size: 15px;
-      box-shadow: 0 0 22px rgba(59, 130, 246, 0.35);
-      align-self: center;
-    }
-
-    .header-right { display: flex; align-items: center; gap: 10px; }
-
-    .badge {
-      display: inline-flex; align-items: center; gap: 7px;
-      font-size: 12px; color: var(--muted);
-      border: 1px solid var(--border); border-radius: 999px;
-      padding: 5px 10px; background: #1b1b1b;
-      white-space: nowrap;
-    }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #6b7280; }
-    .badge.live .dot { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
-    .badge.connecting .dot { background: #f59e0b; }
-    .badge.offline .dot { background: #ef4444; }
-
-    main {
-      flex: 1 1 auto;
-      min-height: 0;
-      display: grid;
-      grid-template-columns: 360px minmax(0, 1fr);
-    }
-
-    aside {
-      border-right: 1px solid var(--border);
-      padding: 18px;
-      overflow: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
-      background: #202020;
-    }
-
-    section.card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 14px;
-    }
-
-    h2 {
-      font-size: 12px;
-      text-transform: uppercase;
-      letter-spacing: 0.13em;
-      color: var(--muted);
-      margin: 0 0 12px;
-      font-weight: 600;
-    }
-
-    label {
-      display: block;
-      font-size: 12px;
-      color: var(--muted);
-      margin: 10px 0 5px;
-    }
-
-    input, select, textarea, button {
-      font: inherit;
-      color: var(--text);
-      background: var(--bg-deep);
-      border: 1px solid var(--border);
-      border-radius: 9px;
-      padding: 9px 11px;
-      width: 100%;
-      outline: none;
-    }
-
-    input:focus, select:focus, textarea:focus {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 3px rgba(124, 156, 255, 0.16);
-    }
-
-    textarea {
-      font-family: var(--mono);
-      font-size: 12px;
-      line-height: 1.5;
-      min-height: 190px;
-      resize: vertical;
-    }
-
-    button {
-      cursor: pointer;
-      background: #2f3a4d;
-      border-color: #46536b;
-      font-weight: 600;
-      font-size: 13px;
-      transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
-    }
-    button:hover { background: #364459; border-color: #5b6b88; }
-    button:active { transform: translateY(1px); }
-    button.primary {
-      background: linear-gradient(180deg, #3b82f6, #2563eb);
-      border-color: #3b82f6;
-      color: white;
-    }
-    button.primary:hover { background: linear-gradient(180deg, #4d8ff8, #2f6fe0); }
-    button.ghost { background: transparent; }
-    button:disabled { opacity: 0.55; cursor: not-allowed; }
-
-    .row { display: flex; gap: 8px; }
-    .row > * { min-width: 0; }
-    .row button { width: auto; flex: 0 0 auto; }
-
-    .hint {
-      font-size: 11.5px;
-      color: var(--muted);
-      line-height: 1.5;
-      margin-top: 9px;
-    }
-
-    .notice {
-      font-size: 12px;
-      border-radius: 9px;
-      padding: 9px 11px;
-      margin-top: 10px;
-      line-height: 1.45;
-      display: none;
-      word-break: break-word;
-    }
-    .notice.show { display: block; }
-    .notice.ok { background: rgba(5, 150, 105, 0.14); border: 1px solid rgba(16, 185, 129, 0.4); }
-    .notice.err { background: rgba(220, 38, 38, 0.13); border: 1px solid rgba(248, 113, 113, 0.4); }
-    .notice code { font-family: var(--mono); font-size: 11px; color: #fca5a5; }
-
-    .stage {
-      min-width: 0;
-      min-height: 0;
-      padding: 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      background:
-        radial-gradient(900px 400px at 65% -10%, rgba(59, 130, 246, 0.10), transparent 60%),
-        var(--bg);
-    }
-
-    .stage-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      flex-wrap: wrap;
-    }
-
-    .run-title {
-      display: flex; align-items: center; gap: 10px; min-width: 0;
-    }
-    .run-title h2 {
-      margin: 0; color: var(--text); text-transform: none;
-      letter-spacing: 0; font-size: 16px; font-weight: 650;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    }
-    .run-title .mono { font-family: var(--mono); font-size: 11px; color: var(--muted); }
-
-    .pill {
-      display: inline-flex; align-items: center; gap: 7px;
-      padding: 5px 11px; border-radius: 999px;
-      font-size: 12px; font-weight: 700; letter-spacing: 0.02em;
-      background: #333; color: #ddd; white-space: nowrap;
-    }
-    .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-    .pill.Pending { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
-    .pill.Running { background: rgba(37, 99, 235, 0.2); color: #93c5fd; }
-    .pill.Succeeded { background: rgba(5, 150, 105, 0.2); color: #6ee7b7; }
-    .pill.Failed { background: rgba(220, 38, 38, 0.2); color: #fca5a5; }
-    .pill.Cancelled { background: rgba(107, 114, 128, 0.22); color: #d1d5db; }
-
-    .counts { display: flex; gap: 7px; flex-wrap: wrap; }
-    .count {
-      font-size: 11px; font-weight: 600;
-      padding: 4px 9px; border-radius: 999px;
-      border: 1px solid var(--border); color: var(--muted);
-      background: #202020;
-    }
-    .count b { color: var(--text); }
-    .count.ready { border-color: rgba(217, 119, 6, 0.5); color: #fbbf24; }
-    .count.running { border-color: rgba(37, 99, 235, 0.55); color: #93c5fd; }
-    .count.succeeded { border-color: rgba(5, 150, 105, 0.5); color: #6ee7b7; }
-    .count.failed { border-color: rgba(220, 38, 38, 0.5); color: #fca5a5; }
-    .count.skipped { border-color: rgba(107, 114, 128, 0.5); color: #cbd5e1; }
-
-    .legend { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
-    .legend span { display: inline-flex; align-items: center; gap: 5px; }
-    .legend i { width: 8px; height: 8px; border-radius: 3px; display: inline-block; }
-
-    .diagram {
-      flex: 1 1 auto;
-      min-height: 0;
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      background:
-        radial-gradient(600px 300px at 50% 0%, rgba(124, 156, 255, 0.07), transparent 70%),
-        #1a1a1a;
-      overflow: auto;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 26px;
-      position: relative;
-    }
-    .diagram .empty { color: var(--muted); font-size: 13px; text-align: center; line-height: 1.7; }
-    .diagram svg { max-width: 100%; height: auto; }
-
-    /* Mermaid node state colours. classDef in the generated graph mirrors
-       these values; !important keeps the page palette authoritative. */
-    #diagram .node > rect,
-    #diagram .node > polygon,
-    #diagram .node > circle {
-      transition: fill 180ms ease, stroke 180ms ease;
-    }
-    #diagram .node.stateBlocked > rect { fill: #48566b !important; stroke: #64748b !important; }
-    #diagram .node.stateReady > rect { fill: #b45309 !important; stroke: #f59e0b !important; }
-    #diagram .node.stateLeased > rect { fill: #1d4ed8 !important; stroke: #60a5fa !important; }
-    #diagram .node.stateRunning > rect { fill: #2563eb !important; stroke: #93c5fd !important; }
-    #diagram .node.stateSucceeded > rect { fill: #047857 !important; stroke: #34d399 !important; }
-    #diagram .node.stateFailed > rect { fill: #b91c1c !important; stroke: #f87171 !important; }
-    #diagram .node.stateSkipped > rect { fill: #4b5563 !important; stroke: #6b7280 !important; }
-
-    #diagram .node.stateRunning,
-    #diagram .node.stateLeased { animation: dagforge-pulse 1.5s ease-in-out infinite; }
-    @keyframes dagforge-pulse {
-      0%, 100% { filter: drop-shadow(0 0 0 rgba(96, 165, 250, 0)); }
-      50% { filter: drop-shadow(0 0 12px rgba(96, 165, 250, 0.9)); }
-    }
-
-    #diagram .node-label { font-weight: 600; }
-    #diagram .node-status { font-size: 10.5px; opacity: 0.82; }
-
-    .log-drawer {
-      flex: 0 0 240px;
-      min-height: 44px;
-      border-top: 1px solid var(--border);
-      background: #171717;
-      display: flex;
-      flex-direction: column;
-      transition: flex-basis 180ms ease;
-    }
-    .log-drawer.collapsed { flex-basis: 44px; }
-    .log-drawer.collapsed .log-body { display: none; }
-
-    .log-head {
-      height: 44px; flex: 0 0 44px;
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 12px; padding: 0 16px;
-      border-bottom: 1px solid var(--border);
-      background: #1b1b1b;
-    }
-    .log-head h2 { margin: 0; }
-    .log-actions { display: flex; align-items: center; gap: 8px; }
-    .log-actions button { padding: 5px 10px; font-size: 11.5px; width: auto; }
-
-    .log-body {
-      flex: 1 1 auto;
-      overflow: auto;
-      padding: 10px 16px 18px;
-      font-family: var(--mono);
-      font-size: 12px;
-      line-height: 1.6;
-    }
-    .log-line { white-space: pre-wrap; word-break: break-word; }
-    .log-line .tag { color: #7c9cff; }
-    .log-line.system { color: #9aa4b2; font-style: italic; }
-    .log-line.stderr { color: #fca5a5; }
-    .log-line.success { color: #6ee7b7; }
-    .log-line.failure { color: #fca5a5; }
-    .log-empty { color: #6b7280; }
-
-    @media (max-width: 900px) {
-      body { overflow: auto; }
-      main { grid-template-columns: 1fr; }
-      aside { border-right: 0; border-bottom: 1px solid var(--border); max-height: none; }
-      .stage { min-height: 60vh; }
-      .log-drawer { flex-basis: 200px; }
-    }
-  </style>
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <span class="mark">D</span>
-      <h1>Dagforge</h1>
-      <span>distributed DAG orchestrator · live view</span>
-    </div>
-    <div class="header-right">
-      <span class="badge" id="connection-badge"><span class="dot"></span><span id="connection-text">connecting</span></span>
-      <span class="badge"><span class="dot" style="background:#7c9cff;box-shadow:0 0 8px #7c9cff"></span>SignalR live</span>
-    </div>
-  </header>
-
-  <main>
-    <aside>
-      <section class="card">
-        <h2>Create workflow</h2>
-        <label for="wf-name">Name</label>
-        <input id="wf-name" value="demo-pipeline" autocomplete="off" />
-        <label for="wf-json">Definition JSON</label>
-        <textarea id="wf-json" spellcheck="false"></textarea>
-        <div class="row" style="margin-top:10px">
-          <button class="primary" id="create-btn">Create workflow</button>
-          <button class="ghost" id="sample-btn" title="Reload the sample definition">Sample</button>
-        </div>
-        <div class="hint">The API validates the graph with Kahn + 3-colour DFS. A cycle returns <code>400</code> with the exact path.</div>
-        <div class="notice" id="create-notice" role="status"></div>
-      </section>
-
-      <section class="card">
-        <h2>Run</h2>
-        <label for="wf-select">Stored workflows</label>
-        <select id="wf-select"><option value="">— refresh list —</option></select>
-
-        <label for="wf-id">Workflow id</label>
-        <input id="wf-id" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off" />
-        <div class="row" style="margin-top:10px">
-          <button class="primary" id="trigger-btn">Trigger run</button>
-          <button class="ghost" id="refresh-list-btn" title="Reload stored workflows">Refresh</button>
-        </div>
-
-        <label for="run-id">Run id</label>
-        <div class="row">
-          <input id="run-id" placeholder="paste a run id" autocomplete="off" />
-          <button id="load-btn">Load</button>
-        </div>
-        <div class="notice" id="run-notice" role="status"></div>
-      </section>
-
-      <section class="card">
-        <h2>Run summary</h2>
-        <div class="run-title" style="margin-bottom:10px">
-          <span class="pill" id="run-status-pill">—</span>
-          <span class="mono" id="run-workflow-name">No run loaded</span>
-        </div>
-        <div class="counts" id="counts"></div>
-        <div class="hint" id="run-times"></div>
-      </section>
-    </aside>
-
-    <section class="stage">
-      <div class="stage-top">
-        <div class="run-title">
-          <h2 id="diagram-title">DAG</h2>
-          <span class="mono" id="diagram-run-id"></span>
-        </div>
-        <div class="legend">
-          <span><i style="background:var(--blocked)"></i>Blocked</span>
-          <span><i style="background:var(--ready)"></i>Ready</span>
-          <span><i style="background:var(--running);box-shadow:0 0 8px #60a5fa"></i>Running</span>
-          <span><i style="background:var(--succeeded)"></i>Succeeded</span>
-          <span><i style="background:var(--failed)"></i>Failed</span>
-          <span><i style="background:var(--skipped)"></i>Skipped</span>
+  <!-- ===================== Authentication ===================== -->
+  <div class="auth-shell" id="auth-screen">
+    <div class="auth-aurora" aria-hidden="true"></div>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="logo-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" role="img"><path d="M8 6h9l7 10-7 10H8l7-10z" fill="currentColor"/></svg>
+        </span>
+        <div>
+          <div class="auth-title">Dagforge</div>
+          <div class="auth-subtitle">Distributed DAG control plane</div>
         </div>
       </div>
 
-      <div class="diagram" id="diagram">
-        <div class="empty">Create or trigger a workflow to see its DAG.<br />Node colours update live as workers lease and finish jobs.</div>
-      </div>
-    </section>
-  </main>
+      <p class="auth-copy">
+        Sign in to build workflows, trigger runs and watch workers stream logs live.
+      </p>
 
-  <section class="log-drawer" id="log-drawer">
-    <div class="log-head">
-      <h2>Execution terminal</h2>
-      <div class="log-actions">
-        <span class="badge" id="log-run-badge">no run</span>
-        <button class="ghost" id="clear-log-btn">Clear</button>
-        <button class="ghost" id="toggle-log-btn">Collapse</button>
+      <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+        <button type="button" class="auth-tab is-active" data-auth-mode="signin" role="tab" aria-selected="true">Sign in</button>
+        <button type="button" class="auth-tab" data-auth-mode="signup" role="tab" aria-selected="false">Create account</button>
       </div>
-    </div>
-    <div class="log-body" id="log-body">
-      <div class="log-empty">Worker stdout/stderr streams here over SignalR.</div>
-    </div>
-  </section>
 
-  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+      <form id="auth-form" class="auth-form" autocomplete="on">
+        <div class="field signup-only" hidden>
+          <label for="auth-name">Name</label>
+          <input id="auth-name" name="name" type="text" placeholder="Ada Lovelace" autocomplete="name" />
+        </div>
+        <div class="field">
+          <label for="auth-email">Email</label>
+          <input id="auth-email" name="email" type="email" placeholder="you@example.com" autocomplete="email" required />
+        </div>
+        <div class="field">
+          <label for="auth-password">Password</label>
+          <input id="auth-password" name="password" type="password" placeholder="At least 8 characters" autocomplete="current-password" minlength="8" required />
+        </div>
+        <button type="submit" class="btn btn-primary btn-block" id="auth-submit">
+          <span class="btn-label">Sign in</span>
+        </button>
+        <div class="auth-error" id="auth-error" role="alert" hidden></div>
+      </form>
+
+      <div class="auth-divider"><span>or try it instantly</span></div>
+
+      <button type="button" class="btn btn-ghost btn-block" id="demo-login">
+        Use the demo account
+      </button>
+      <p class="auth-hint">
+        Demo credentials are in <code>README.md</code>. Data is isolated per account.
+      </p>
+    </div>
+  </div>
+
+  <!-- ===================== Application ===================== -->
+  <div class="app" id="app" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn menu-btn" id="menu-btn" aria-label="Toggle workflow list">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+        </button>
+        <a class="brand" href="#" id="brand-link" aria-label="Dagforge home">
+          <span class="logo-mark small" aria-hidden="true">
+            <svg viewBox="0 0 32 32"><path d="M8 6h9l7 10-7 10H8l7-10z" fill="currentColor"/></svg>
+          </span>
+          <span class="brand-name">Dagforge</span>
+        </a>
+        <span class="topbar-sep" aria-hidden="true"></span>
+        <span class="badge" id="connection-badge">
+          <span class="dot"></span><span id="connection-text">connecting</span>
+        </span>
+      </div>
+      <div class="topbar-right">
+        <span class="user-chip" id="user-chip" title="Signed-in account">
+          <span class="avatar" id="user-avatar">?</span>
+          <span class="user-meta">
+            <span class="user-name" id="user-name">—</span>
+            <span class="user-email" id="user-email">—</span>
+          </span>
+        </span>
+        <button class="icon-btn" id="signout-btn" aria-label="Sign out" title="Sign out">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H3" /></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar-head">
+          <div>
+            <div class="eyebrow">Workspace</div>
+            <h2>Workflows</h2>
+          </div>
+          <span class="count-badge" id="workflow-count">0</span>
+        </div>
+
+        <button class="btn btn-primary btn-block" id="new-workflow-btn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          New workflow
+        </button>
+
+        <label class="search" for="workflow-search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+          <input id="workflow-search" type="search" placeholder="Search workflows" autocomplete="off" />
+          <kbd>/</kbd>
+        </label>
+
+        <nav class="workflow-list" id="workflow-list" aria-label="Workflows"></nav>
+
+        <div class="sidebar-foot">
+          <div class="foot-status"><span class="dot"></span> Neon Postgres · Render workers</div>
+          <div class="foot-note">Runs are isolated to your account.</div>
+        </div>
+      </aside>
+
+      <main class="main" id="main">
+        <!-- Overview -->
+        <section class="view" id="view-overview" hidden>
+          <div class="view-head">
+            <div class="breadcrumb">
+              <button class="link-btn" data-action="home">Workflows</button>
+              <span aria-hidden="true">/</span>
+              <span id="overview-crumb">—</span>
+            </div>
+            <div class="view-actions">
+              <button class="btn btn-ghost" id="duplicate-btn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+                Duplicate
+              </button>
+              <button class="btn btn-primary" id="run-btn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l12 8-12 8z"/></svg>
+                Run workflow
+              </button>
+            </div>
+          </div>
+
+          <div class="title-row">
+            <div>
+              <h1 id="overview-title">—</h1>
+              <p class="muted" id="overview-subtitle">Select a workflow to inspect its DAG and run history.</p>
+            </div>
+            <span class="pill" id="overview-last-status">no runs</span>
+          </div>
+
+          <div class="meta-row" id="overview-meta"></div>
+
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-label">Jobs in DAG</div>
+              <div class="stat-value" id="stat-jobs">0</div>
+              <div class="stat-note">nodes validated on save</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Total runs</div>
+              <div class="stat-value" id="stat-runs">0</div>
+              <div class="stat-note">last 20 runs</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Succeeded</div>
+              <div class="stat-value" id="stat-succeeded">0</div>
+              <div class="stat-note">terminal runs</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Failed</div>
+              <div class="stat-value" id="stat-failed">0</div>
+              <div class="stat-note">terminal runs</div>
+            </div>
+          </div>
+
+          <div class="panel diagram-panel">
+            <div class="panel-head">
+              <div>
+                <h3>Definition DAG</h3>
+                <p class="muted small">Edges are dependencies. Trigger a run to colour nodes by live state.</p>
+              </div>
+              <span class="mono muted small" id="overview-cron"></span>
+            </div>
+            <div class="diagram" id="overview-diagram">
+              <div class="empty-state">Select a workflow to render its DAG.</div>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="panel">
+              <div class="panel-head">
+                <h3>Jobs</h3>
+                <span class="muted small" id="jobs-caption"></span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr><th>Task</th><th>Depends on</th><th>Retries</th><th>Timeout</th><th>Payload</th></tr>
+                  </thead>
+                  <tbody id="jobs-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h3>Recent runs</h3>
+                <button class="link-btn" id="refresh-runs-btn">Refresh</button>
+              </div>
+              <div class="run-list" id="runs-list">
+                <div class="empty-state small">No runs yet. Trigger this workflow to start streaming.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Builder -->
+        <section class="view" id="view-builder" hidden>
+          <div class="view-head">
+            <div class="breadcrumb">
+              <button class="link-btn" data-action="home">Workflows</button>
+              <span aria-hidden="true">/</span>
+              <span>New workflow</span>
+            </div>
+            <div class="view-actions">
+              <button class="btn btn-ghost" id="builder-cancel">Cancel</button>
+              <button class="btn btn-primary" id="create-btn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                Create workflow
+              </button>
+            </div>
+          </div>
+
+          <div class="title-row">
+            <div>
+              <h1>Build a workflow</h1>
+              <p class="muted">Define jobs, wire dependencies, then save. The API rejects cycles with the exact path.</p>
+            </div>
+          </div>
+
+          <div class="template-row" id="template-row">
+            <button type="button" class="template-card" data-template="release">
+              <span class="template-icon">⇢</span>
+              <span class="template-name">Release pipeline</span>
+              <span class="template-desc">build → lint + test → publish</span>
+            </button>
+            <button type="button" class="template-card" data-template="etl">
+              <span class="template-icon">◫</span>
+              <span class="template-name">Nightly ETL</span>
+              <span class="template-desc">extract → transform → load</span>
+            </button>
+            <button type="button" class="template-card" data-template="fanout">
+              <span class="template-icon">⑃</span>
+              <span class="template-name">Fan-out / fan-in</span>
+              <span class="template-desc">three workers → merge</span>
+            </button>
+          </div>
+
+          <div class="builder-grid">
+            <div class="panel builder-form">
+              <div class="panel-head">
+                <h3>Workflow settings</h3>
+              </div>
+              <div class="field">
+                <label for="builder-name">Name</label>
+                <input id="builder-name" type="text" placeholder="demo-pipeline" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="builder-cron">Cron schedule <span class="muted">(optional)</span></label>
+                <input id="builder-cron" type="text" placeholder="0 2 * * *" autocomplete="off" />
+              </div>
+              <div class="field">
+                <div class="label-row">
+                  <label for="builder-json">Definition JSON</label>
+                  <span class="validation" id="builder-validation">valid</span>
+                </div>
+                <textarea id="builder-json" spellcheck="false" aria-describedby="builder-json-hint"></textarea>
+                <p class="hint" id="builder-json-hint">
+                  Jobs are addressed by <code>taskKey</code>. Order does not matter; dependencies resolve after every node is read.
+                </p>
+              </div>
+            </div>
+
+            <div class="panel builder-preview">
+              <div class="panel-head">
+                <div>
+                  <h3>Live preview</h3>
+                  <p class="muted small">Updates as you type.</p>
+                </div>
+                <span class="mono muted small" id="builder-job-count">0 jobs</span>
+              </div>
+              <div class="diagram compact" id="builder-diagram">
+                <div class="empty-state">Paste or load a definition to preview the DAG.</div>
+              </div>
+              <div class="builder-notes" id="builder-notes"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Live run -->
+        <section class="view run-view" id="view-run" hidden>
+          <div class="view-head">
+            <div class="breadcrumb">
+              <button class="link-btn" data-action="home">Workflows</button>
+              <span aria-hidden="true">/</span>
+              <button class="link-btn" id="run-back-workflow">—</button>
+              <span aria-hidden="true">/</span>
+              <span>Run</span>
+            </div>
+            <div class="view-actions">
+              <button class="btn btn-ghost" id="run-again-btn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l12 8-12 8z"/></svg>
+                Run again
+              </button>
+              <button class="btn btn-ghost" id="copy-run-btn" title="Copy run id">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+                Copy ID
+              </button>
+            </div>
+          </div>
+
+          <div class="title-row">
+            <div class="run-title-block">
+              <h1 id="run-title">Run</h1>
+              <div class="run-id mono" id="run-id">—</div>
+            </div>
+            <span class="pill" id="run-status">—</span>
+          </div>
+
+          <div class="run-summary">
+            <div class="counts" id="run-counts"></div>
+            <div class="run-times muted small" id="run-times">—</div>
+          </div>
+
+          <div class="panel diagram-panel run-diagram-panel">
+            <div class="panel-head">
+              <div>
+                <h3>Live DAG</h3>
+                <p class="muted small">Nodes update as workers lease and finish jobs.</p>
+              </div>
+              <div class="legend">
+                <span><i style="background:#48566b"></i>blocked</span>
+                <span><i style="background:#d97706"></i>ready</span>
+                <span><i style="background:#2563eb"></i>running</span>
+                <span><i style="background:#059669"></i>succeeded</span>
+                <span><i style="background:#dc2626"></i>failed</span>
+                <span><i style="background:#4b5563"></i>skipped</span>
+              </div>
+            </div>
+            <div class="diagram" id="run-diagram">
+              <div class="empty-state">Waiting for run state…</div>
+            </div>
+          </div>
+
+          <div class="panel log-panel" id="log-panel">
+            <div class="panel-head log-head">
+              <div class="log-title">
+                <h3>Execution terminal</h3>
+                <span class="badge subtle" id="log-run-badge">no run</span>
+              </div>
+              <div class="log-actions">
+                <label class="switch" title="Follow new output">
+                  <input type="checkbox" id="log-autoscroll" checked />
+                  <span>Follow</span>
+                </label>
+                <button class="btn btn-ghost btn-sm" id="log-download-btn">Download</button>
+                <button class="btn btn-ghost btn-sm" id="log-clear-btn">Clear</button>
+                <button class="btn btn-ghost btn-sm" id="log-toggle-btn">Collapse</button>
+              </div>
+            </div>
+            <div class="log-body" id="log-body">
+              <div class="log-empty">Worker stdout/stderr streams here over SignalR.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Empty -->
+        <section class="view" id="view-empty" hidden>
+          <div class="hero-empty">
+            <div class="hero-art" aria-hidden="true">
+              <svg viewBox="0 0 220 140">
+                <path d="M30 70h40M110 40h40M110 100h40M70 70l40-30M70 70l40 30" />
+                <circle cx="30" cy="70" r="12" />
+                <circle cx="70" cy="70" r="12" />
+                <circle cx="150" cy="40" r="12" />
+                <circle cx="150" cy="100" r="12" />
+              </svg>
+            </div>
+            <h1>No workflows yet</h1>
+            <p class="muted">Create your first DAG, then trigger it and watch the workers stream logs in real time.</p>
+            <button class="btn btn-primary" id="empty-new-btn">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              Create a workflow
+            </button>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
   <script src="https://cdn.jsdelivr.net/npm/@microsoft/signalr@8.0.7/dist/browser/signalr.min.js"></script>
   <script src="config.js"></script>
-  <script>
-    "use strict";
-
-    // Absolute when the dashboard is hosted statically (Vercel); empty when the
-    // API serves the dashboard itself.
-    const API_BASE = String(window.DAGFORGE_API_BASE || "").replace(/\/+$/, "");
-    const apiUrl = path => `${API_BASE}${path}`;
-
-    const SAMPLE = {
-      name: "demo-pipeline",
-      cronSchedule: null,
-      jobs: [
-        {
-          taskKey: "build",
-          commandPayload: { type: "shell", command: "dotnet build", duration_seconds: 3 },
-          maxRetries: 0,
-          timeoutSeconds: 120,
-          dependsOn: []
-        },
-        {
-          taskKey: "lint",
-          commandPayload: { type: "shell", command: "dotnet format --verify-no-changes", duration_seconds: 3 },
-          maxRetries: 0,
-          timeoutSeconds: 120,
-          dependsOn: ["build"]
-        },
-        {
-          taskKey: "unit-tests",
-          commandPayload: { type: "shell", command: "dotnet test", duration_seconds: 6, failure_rate: 0.2 },
-          maxRetries: 2,
-          timeoutSeconds: 180,
-          dependsOn: ["build"]
-        },
-        {
-          taskKey: "publish",
-          commandPayload: { type: "webhook", url: "https://hooks.example.test/dagforge", duration_seconds: 2 },
-          maxRetries: 0,
-          timeoutSeconds: 120,
-          dependsOn: ["lint", "unit-tests"]
-        }
-      ]
-    };
-
-    const state = {
-      run: null,
-      connection: null,
-      joinedRunId: null,
-      pollTimer: null,
-      refreshTimer: null,
-      nodeByExecution: new Map(),
-      terminal: new Set(["Succeeded", "Failed", "Cancelled"])
-    };
-
-    const els = {
-      connectionBadge: document.getElementById("connection-badge"),
-      connectionText: document.getElementById("connection-text"),
-      wfName: document.getElementById("wf-name"),
-      wfJson: document.getElementById("wf-json"),
-      wfSelect: document.getElementById("wf-select"),
-      wfId: document.getElementById("wf-id"),
-      runId: document.getElementById("run-id"),
-      createBtn: document.getElementById("create-btn"),
-      sampleBtn: document.getElementById("sample-btn"),
-      triggerBtn: document.getElementById("trigger-btn"),
-      refreshListBtn: document.getElementById("refresh-list-btn"),
-      loadBtn: document.getElementById("load-btn"),
-      createNotice: document.getElementById("create-notice"),
-      runNotice: document.getElementById("run-notice"),
-      runStatusPill: document.getElementById("run-status-pill"),
-      runWorkflowName: document.getElementById("run-workflow-name"),
-      counts: document.getElementById("counts"),
-      runTimes: document.getElementById("run-times"),
-      diagram: document.getElementById("diagram"),
-      diagramTitle: document.getElementById("diagram-title"),
-      diagramRunId: document.getElementById("diagram-run-id"),
-      logBody: document.getElementById("log-body"),
-      logDrawer: document.getElementById("log-drawer"),
-      logRunBadge: document.getElementById("log-run-badge"),
-      clearLogBtn: document.getElementById("clear-log-btn"),
-      toggleLogBtn: document.getElementById("toggle-log-btn")
-    };
-
-    if (window.mermaid) {
-      mermaid.initialize({
-        startOnLoad: false,
-        theme: "dark",
-        securityLevel: "loose",
-        flowchart: { curve: "basis", htmlLabels: true, useMaxWidth: true },
-        themeVariables: {
-          background: "#1a1a1a",
-          primaryColor: "#2a2a2a",
-          primaryTextColor: "#e9edf2",
-          primaryBorderColor: "#52607a",
-          lineColor: "#52607a",
-          secondaryColor: "#242424",
-          tertiaryColor: "#1c1c1c",
-          fontFamily: "ui-sans-serif, system-ui, sans-serif"
-        }
-      });
-    }
-
-    els.wfJson.value = JSON.stringify(SAMPLE, null, 2);
-    els.wfName.addEventListener("input", () => {
-      try {
-        const parsed = JSON.parse(els.wfJson.value);
-        parsed.name = els.wfName.value;
-        els.wfJson.value = JSON.stringify(parsed, null, 2);
-      } catch {
-        /* keep the hand-edited JSON untouched */
-      }
-    });
-
-    els.sampleBtn.addEventListener("click", () => {
-      els.wfName.value = SAMPLE.name;
-      els.wfJson.value = JSON.stringify(SAMPLE, null, 2);
-    });
-
-    els.createBtn.addEventListener("click", createWorkflow);
-    els.triggerBtn.addEventListener("click", triggerRun);
-    els.loadBtn.addEventListener("click", () => {
-      const id = els.runId.value.trim();
-      if (id) loadRun(id);
-    });
-    els.runId.addEventListener("keydown", event => {
-      if (event.key === "Enter") {
-        const id = els.runId.value.trim();
-        if (id) loadRun(id);
-      }
-    });
-    els.refreshListBtn.addEventListener("click", loadWorkflowList);
-    els.wfSelect.addEventListener("change", () => {
-      if (!els.wfSelect.value) return;
-      els.wfId.value = els.wfSelect.value;
-      const option = els.wfSelect.selectedOptions[0];
-      if (option) logSystem(`selected definition "${option.dataset.name}" (${option.value})`);
-    });
-    els.clearLogBtn.addEventListener("click", clearLogs);
-    els.toggleLogBtn.addEventListener("click", () => {
-      const collapsed = els.logDrawer.classList.toggle("collapsed");
-      els.toggleLogBtn.textContent = collapsed ? "Expand" : "Collapse";
-    });
-
-    connectHub();
-    loadWorkflowList();
-
-    const rememberedRun = localStorage.getItem("dagforge.runId");
-    if (rememberedRun) {
-      els.runId.value = rememberedRun;
-      loadRun(rememberedRun);
-    }
-
-    async function createWorkflow() {
-      setNotice(els.createNotice, null);
-      let definition;
-      try {
-        definition = JSON.parse(els.wfJson.value);
-      } catch (error) {
-        setNotice(els.createNotice, "err", `Invalid JSON: ${error.message}`);
-        return;
-      }
-
-      if (!definition.name && els.wfName.value.trim()) {
-        definition.name = els.wfName.value.trim();
-      }
-
-      setBusy(els.createBtn, true);
-      try {
-        const response = await fetch(apiUrl("/api/workflows"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(definition)
-        });
-        const body = await readJson(response);
-        if (!response.ok) {
-          setNotice(els.createNotice, "err", formatProblem(body, response.status));
-          return;
-        }
-
-        els.wfId.value = body.id;
-        localStorage.setItem("dagforge.workflowId", body.id);
-        setNotice(els.createNotice, "ok", `Created <b>${escapeHtml(body.name)}</b> with ${body.jobs.length} jobs. Workflow id is ready below.`);
-        logSystem(`created workflow "${body.name}" (${body.id})`);
-        await loadWorkflowList(body.id);
-      } catch (error) {
-        setNotice(els.createNotice, "err", `Request failed: ${escapeHtml(error.message)}`);
-      } finally {
-        setBusy(els.createBtn, false);
-      }
-    }
-
-    async function triggerRun() {
-      setNotice(els.runNotice, null);
-      const id = els.wfId.value.trim();
-      if (!id) {
-        setNotice(els.runNotice, "err", "Create a workflow first, or paste a stored workflow id.");
-        return;
-      }
-
-      setBusy(els.triggerBtn, true);
-      try {
-        const response = await fetch(apiUrl(`/api/workflows/${encodeURIComponent(id)}/trigger`), {
-          method: "POST"
-        });
-        const body = await readJson(response);
-        if (!response.ok) {
-          setNotice(els.runNotice, "err", formatProblem(body, response.status));
-          return;
-        }
-
-        clearLogs();
-        state.run = null;
-        renderRun(body);
-        logSystem(`triggered run ${body.runId}`);
-        await joinRun(body.runId);
-      } catch (error) {
-        setNotice(els.runNotice, "err", `Request failed: ${escapeHtml(error.message)}`);
-      } finally {
-        setBusy(els.triggerBtn, false);
-      }
-    }
-
-    async function loadWorkflowList(selectId) {
-      try {
-        const response = await fetch(apiUrl("/api/workflows"));
-        if (!response.ok) return;
-        const items = await response.json();
-        els.wfSelect.innerHTML = '<option value="">— select a workflow —</option>';
-        for (const item of items) {
-          const option = document.createElement("option");
-          option.value = item.id;
-          option.textContent = `${item.name} · ${item.jobCount} jobs`;
-          option.dataset.name = item.name;
-          els.wfSelect.appendChild(option);
-        }
-
-        const preferred = selectId || els.wfId.value.trim() || localStorage.getItem("dagforge.workflowId");
-        if (preferred) {
-          els.wfSelect.value = preferred;
-          if (!els.wfId.value.trim()) els.wfId.value = preferred;
-        }
-      } catch {
-        /* the list is a convenience; ignore offline failures */
-      }
-    }
-
-    async function loadRun(runId) {
-      try {
-        const response = await fetch(apiUrl(`/api/runs/${encodeURIComponent(runId)}`));
-        const body = await readJson(response);
-        if (response.status === 404) {
-          setNotice(els.runNotice, "err", `Run ${escapeHtml(runId)} was not found.`);
-          return;
-        }
-        if (!response.ok) {
-          setNotice(els.runNotice, "err", formatProblem(body, response.status));
-          return;
-        }
-
-        setNotice(els.runNotice, null);
-        renderRun(body);
-        await joinRun(body.runId);
-      } catch (error) {
-        setNotice(els.runNotice, "err", `Request failed: ${escapeHtml(error.message)}`);
-      }
-    }
-
-    function renderRun(run) {
-      const isNewRun = !state.run || state.run.runId !== run.runId;
-      state.run = run;
-      state.nodeByExecution = new Map(run.nodes.map(node => [node.executionId, node.taskKey]));
-
-      els.runId.value = run.runId;
-      els.wfId.value = run.workflowDefinitionId;
-      localStorage.setItem("dagforge.runId", run.runId);
-      localStorage.setItem("dagforge.workflowId", run.workflowDefinitionId);
-
-      els.runStatusPill.textContent = run.status;
-      els.runStatusPill.className = `pill ${run.status}`;
-      els.runWorkflowName.textContent = run.workflowName;
-      els.diagramTitle.textContent = run.workflowName;
-      els.diagramRunId.textContent = run.runId;
-      els.logRunBadge.textContent = run.status;
-
-      renderCounts(run.counts);
-      renderTimes(run);
-
-      if (isNewRun) {
-        clearLogs();
-        appendHistoricalLogs(run);
-      }
-
-      renderDiagram(run);
-      schedulePolling(run);
-    }
-
-    function renderCounts(counts) {
-      const entries = [
-        ["ready", counts.ready],
-        ["running", counts.leased + counts.running],
-        ["succeeded", counts.succeeded],
-        ["failed", counts.failed],
-        ["skipped", counts.skipped]
-      ];
-
-      els.counts.innerHTML = "";
-      for (const [kind, value] of entries) {
-        if (!value) continue;
-        const chip = document.createElement("span");
-        chip.className = `count ${kind}`;
-        chip.innerHTML = `<b>${value}</b> ${kind}`;
-        els.counts.appendChild(chip);
-      }
-
-      if (!els.counts.children.length) {
-        const chip = document.createElement("span");
-        chip.className = "count";
-        chip.innerHTML = `<b>${counts.total}</b> nodes`;
-        els.counts.appendChild(chip);
-      }
-    }
-
-    function renderTimes(run) {
-      const parts = [`created ${formatTime(run.createdAt)}`];
-      if (run.startedAt) parts.push(`started ${formatTime(run.startedAt)}`);
-      if (run.completedAt) parts.push(`finished ${formatTime(run.completedAt)}`);
-      els.runTimes.textContent = parts.join(" · ");
-    }
-
-    async function renderDiagram(run) {
-      if (!window.mermaid) {
-        els.diagram.innerHTML = '<div class="empty">Mermaid.js could not be loaded from the CDN. The run state is still available in the panels.</div>';
-        return;
-      }
-
-      const nodeIds = new Map();
-      run.nodes.forEach((node, index) => nodeIds.set(node.taskKey, `n${index}`));
-
-      const lines = ["flowchart LR"];
-      lines.push("  classDef stateBlocked fill:#48566b,stroke:#64748b,color:#e2e8f0");
-      lines.push("  classDef stateReady fill:#b45309,stroke:#f59e0b,color:#fff7ed");
-      lines.push("  classDef stateLeased fill:#1d4ed8,stroke:#60a5fa,color:#eff6ff");
-      lines.push("  classDef stateRunning fill:#2563eb,stroke:#93c5fd,color:#eff6ff");
-      lines.push("  classDef stateSucceeded fill:#047857,stroke:#34d399,color:#ecfdf5");
-      lines.push("  classDef stateFailed fill:#b91c1c,stroke:#f87171,color:#fef2f2");
-      lines.push("  classDef stateSkipped fill:#4b5563,stroke:#6b7280,color:#e5e7eb");
-
-      for (const node of run.nodes) {
-        const id = nodeIds.get(node.taskKey);
-        const attempts = `${node.attemptCount}/${node.maxRetries + 1}`;
-        const label = `${escapeLabel(node.taskKey)}<br/><span class='node-status'>${escapeLabel(node.status)} · ${attempts}</span>`;
-        lines.push(`  ${id}["${label}"]`);
-      }
-
-      for (const edge of run.edges) {
-        const from = nodeIds.get(edge.from);
-        const to = nodeIds.get(edge.to);
-        if (from && to) lines.push(`  ${from} --> ${to}`);
-      }
-
-      for (const node of run.nodes) {
-        const id = nodeIds.get(node.taskKey);
-        lines.push(`  class ${id} state${node.status}`);
-      }
-
-      const renderId = `dagforge-${run.runId}-${Date.now()}`;
-      try {
-        const { svg } = await mermaid.render(renderId, lines.join("\n"));
-        els.diagram.innerHTML = svg;
-      } catch (error) {
-        els.diagram.innerHTML = `<div class="empty">Could not render the DAG: ${escapeHtml(error.message)}</div>`;
-      }
-    }
-
-    function schedulePolling(run) {
-      stopPolling();
-      if (!state.terminal.has(run.status)) {
-        state.pollTimer = setInterval(() => {
-          if (state.run && !state.terminal.has(state.run.status)) {
-            loadRun(state.run.runId);
-          }
-        }, 2000);
-      }
-    }
-
-    function stopPolling() {
-      if (state.pollTimer) {
-        clearInterval(state.pollTimer);
-        state.pollTimer = null;
-      }
-    }
-
-    function refreshSoon() {
-      if (state.refreshTimer) return;
-      state.refreshTimer = setTimeout(() => {
-        state.refreshTimer = null;
-        if (state.run) loadRun(state.run.runId);
-      }, 300);
-    }
-
-    async function connectHub() {
-      if (typeof signalR === "undefined") {
-        setConnection("offline", "SignalR unavailable");
-        logSystem("SignalR client could not be loaded; run state still polls every 2 seconds.");
-        return;
-      }
-
-      const connection = new signalR.HubConnectionBuilder()
-        // The hub has no cookie/auth requirement, and the API answers CORS with
-        // a wildcard origin, so credentialed requests must be disabled.
-        .withUrl(apiUrl("/hubs/executions"), { withCredentials: false })
-        .withAutomaticReconnect([0, 2000, 5000, 10000])
-        .configureLogging(signalR.LogLevel.Warning)
-        .build();
-
-      connection.on("ExecutionLog", event => {
-        if (!state.run || event.workflowRunId !== state.run.runId) return;
-        const taskKey = state.nodeByExecution.get(event.jobExecutionId) || event.jobExecutionId.slice(0, 8);
-        appendLog(`[${taskKey}] ${event.content}`, event.isStderr ? "stderr" : "");
-      });
-
-      connection.on("JobCompleted", event => {
-        if (!state.run || event.workflowRunId !== state.run.runId) return;
-        const taskKey = state.nodeByExecution.get(event.jobExecutionId) || event.jobExecutionId.slice(0, 8);
-        const kind = event.status === "Succeeded"
-          ? "success"
-          : event.status === "Failed" ? "failure" : "system";
-        appendLog(`[${taskKey}] ${event.status} · run ${event.workflowRunStatus}`, kind);
-        refreshSoon();
-      });
-
-      connection.onreconnecting(() => setConnection("connecting", "reconnecting"));
-      connection.onreconnected(async () => {
-        setConnection("live", "live");
-        if (state.run) await joinRun(state.run.runId);
-      });
-      connection.onclose(() => setConnection("offline", "offline"));
-
-      try {
-        await connection.start();
-        state.connection = connection;
-        setConnection("live", "live");
-        logSystem("SignalR connected to /hubs/executions.");
-        if (state.run) await joinRun(state.run.runId);
-      } catch (error) {
-        setConnection("offline", "offline");
-        logSystem(`SignalR connection failed: ${error.message}. Polling will keep the DAG in sync.`);
-      }
-    }
-
-    async function joinRun(runId) {
-      if (!state.connection || state.connection.state !== signalR.HubConnectionState.Connected) return;
-      try {
-        if (state.joinedRunId && state.joinedRunId !== runId) {
-          await state.connection.invoke("LeaveRun", state.joinedRunId).catch(() => {});
-        }
-        if (state.joinedRunId !== runId) {
-          await state.connection.invoke("JoinRun", runId);
-          state.joinedRunId = runId;
-          logSystem(`joined live group for run ${runId}.`);
-        }
-      } catch (error) {
-        logSystem(`Could not join the live group: ${error.message}`);
-      }
-    }
-
-    function setConnection(kind, text) {
-      els.connectionBadge.className = `badge ${kind}`;
-      els.connectionText.textContent = text;
-    }
-
-    function appendHistoricalLogs(run) {
-      for (const node of run.nodes) {
-        if (!node.logs) continue;
-        for (const line of node.logs.split(/\r?\n/)) {
-          if (!line) continue;
-          appendLog(`[${node.taskKey}] ${line}`, node.status === "Failed" ? "failure" : "");
-        }
-      }
-    }
-
-    function appendLog(text, kind) {
-      const empty = els.logBody.querySelector(".log-empty");
-      if (empty) empty.remove();
-
-      const line = document.createElement("div");
-      line.className = `log-line ${kind || ""}`.trim();
-      const stamp = new Date().toLocaleTimeString([], { hour12: false });
-      line.textContent = `${stamp}  ${text}`;
-      els.logBody.appendChild(line);
-
-      while (els.logBody.children.length > 2000) {
-        els.logBody.firstElementChild.remove();
-      }
-
-      els.logBody.scrollTop = els.logBody.scrollHeight;
-    }
-
-    function logSystem(text) {
-      const empty = els.logBody.querySelector(".log-empty");
-      if (empty) empty.remove();
-      const line = document.createElement("div");
-      line.className = "log-line system";
-      line.textContent = `${new Date().toLocaleTimeString([], { hour12: false })}  ${text}`;
-      els.logBody.appendChild(line);
-      els.logBody.scrollTop = els.logBody.scrollHeight;
-    }
-
-    function clearLogs() {
-      els.logBody.innerHTML = '<div class="log-empty">Waiting for worker output…</div>';
-    }
-
-    function setBusy(button, busy) {
-      button.disabled = busy;
-      if (!button.dataset.label) button.dataset.label = button.textContent;
-      button.textContent = busy ? "Working…" : button.dataset.label;
-    }
-
-    function setNotice(element, kind, html) {
-      if (!kind) {
-        element.className = "notice";
-        element.innerHTML = "";
-        return;
-      }
-
-      element.className = `notice show ${kind}`;
-      element.innerHTML = html;
-    }
-
-    function formatProblem(body, status) {
-      if (!body) return `HTTP ${status}`;
-      const detail = body.detail || body.title || `HTTP ${status}`;
-      const code = body.code ? `<code>${escapeHtml(body.code)}</code> ` : "";
-      return `${code}${escapeHtml(detail)}`;
-    }
-
-    async function readJson(response) {
-      const text = await response.text();
-      if (!text) return null;
-      try {
-        return JSON.parse(text);
-      } catch {
-        return { title: text };
-      }
-    }
-
-    function formatTime(value) {
-      if (!value) return "—";
-      return new Date(value).toLocaleTimeString([], { hour12: false });
-    }
-
-    function escapeLabel(value) {
-      return String(value)
-        .replaceAll("&", "&amp;")
-        .replaceAll("<", "&lt;")
-        .replaceAll(">", "&gt;")
-        .replaceAll('"', "&quot;");
-    }
-
-    function escapeHtml(value) {
-      return escapeLabel(value);
-    }
-  </script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

@@ -1,3 +1,8 @@
+using System.Security.Claims;
+
+using Dagforge.Application.Workflows;
+
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 
 namespace Dagforge.Api.Hubs;
@@ -8,9 +13,11 @@ namespace Dagforge.Api.Hubs;
 /// <remarks>
 /// Clients join one group per workflow run. The gRPC <c>StreamLogs</c> handler
 /// broadcasts to the same group, so a browser only receives the output of the
-/// run it is watching.
+/// run it is watching. Joining a group is authorized: the run must belong to
+/// the signed-in user.
 /// </remarks>
-public sealed class ExecutionHub : Hub
+[Authorize]
+public sealed class ExecutionHub(WorkflowManagementService workflows) : Hub
 {
     /// <summary>Returns the SignalR group name for a run.</summary>
     /// <param name="workflowRunId">Run identifier.</param>
@@ -18,10 +25,18 @@ public sealed class ExecutionHub : Hub
 
     /// <summary>Joins the caller to a workflow run's log group.</summary>
     /// <param name="workflowRunId">Run identifier (UUID string).</param>
-    public Task JoinRun(string workflowRunId)
+    public async Task JoinRun(string workflowRunId)
     {
         var runId = ParseRunId(workflowRunId);
-        return Groups.AddToGroupAsync(Context.ConnectionId, RunGroup(runId));
+
+        var ownerId = Context.User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        var result = await workflows.GetRunAsync(runId, ownerId, Context.ConnectionAborted);
+        if (result.IsFailure)
+        {
+            throw new HubException("Run not found.");
+        }
+
+        await Groups.AddToGroupAsync(Context.ConnectionId, RunGroup(runId));
     }
 
     /// <summary>Removes the caller from a workflow run's log group.</summary>

@@ -31,6 +31,12 @@ public sealed class WorkflowDefinitionConfiguration : IEntityTypeConfiguration<W
             .HasColumnName("created_at")
             .IsRequired();
 
+        builder.Property(definition => definition.OwnerId)
+            .HasColumnName("owner_id")
+            .HasMaxLength(WorkflowDefinition.MaxOwnerIdLength)
+            .HasDefaultValue(WorkflowDefinition.SystemOwnerId)
+            .IsRequired();
+
         builder.HasMany(definition => definition.Jobs)
             .WithOne()
             .HasForeignKey(job => job.WorkflowDefinitionId)
@@ -43,5 +49,8 @@ public sealed class WorkflowDefinitionConfiguration : IEntityTypeConfiguration<W
 
         builder.HasIndex(definition => definition.Name)
             .HasDatabaseName("ix_workflow_definitions_name");
+
+        builder.HasIndex(definition => new { definition.OwnerId, definition.CreatedAt })
+            .HasDatabaseName("ix_workflow_definitions_owner_created");
     }
 }

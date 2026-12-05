@@ -32,5 +32,7 @@ services:
         value: "500"
       - key: Worker__DefaultTaskDurationSeconds
         value: "3"
+      - key: NEON_AUTH_BASE_URL
+        value: https://ep-square-frog-bk6qmqxb.neonauth.c-2.ap-southeast-2.aws.neon.tech/dagforge/auth
       - key: DAGFORGE_CONNECTION
         sync: false

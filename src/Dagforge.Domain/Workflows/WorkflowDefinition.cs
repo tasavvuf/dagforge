@@ -15,19 +15,34 @@ public sealed class WorkflowDefinition
     /// <summary>Maximum cron expression length.</summary>
     public const int MaxCronLength = 128;
 
+    /// <summary>Maximum owner identifier length.</summary>
+    public const int MaxOwnerIdLength = 200;
+
+    /// <summary>
+    /// Owner used for definitions created before ownership existed and for
+    /// trusted server-side callers that do not have an authenticated user.
+    /// </summary>
+    public const string SystemOwnerId = "system";
+
     private readonly List<JobDefinition> _jobs = [];
     private readonly ReadOnlyCollection<JobDefinition> _jobsView;
 
     /// <summary>Parameterless constructor reserved for EF Core materialization.</summary>
     private WorkflowDefinition() => _jobsView = _jobs.AsReadOnly();
 
-    private WorkflowDefinition(Guid id, string name, string? cronSchedule, DateTimeOffset createdAt)
+    private WorkflowDefinition(
+        Guid id,
+        string name,
+        string? cronSchedule,
+        DateTimeOffset createdAt,
+        string ownerId)
         : this()
     {
         Id = id;
         Name = name;
         CronSchedule = cronSchedule;
         CreatedAt = createdAt;
+        OwnerId = ownerId;
     }
 
     /// <summary>Stable identifier (UUID v7).</summary>
@@ -42,6 +57,19 @@ public sealed class WorkflowDefinition
     /// <summary>Creation timestamp, always normalized to UTC.</summary>
     public DateTimeOffset CreatedAt { get; private set; }
 
+    /// <summary>
+    /// Identity that owns this definition. REST callers can only see and
+    /// trigger their own definitions; <see cref="SystemOwnerId"/> is reserved
+    /// for legacy rows and trusted server-side use cases.
+    /// </summary>
+    public string OwnerId { get; private set; } = SystemOwnerId;
+
+    /// <summary>Returns <see langword="true"/> when <paramref name="ownerId"/> owns this definition.</summary>
+    /// <param name="ownerId">Candidate owner identity.</param>
+    public bool IsOwnedBy(string? ownerId) =>
+        !string.IsNullOrWhiteSpace(ownerId) &&
+        string.Equals(OwnerId, ownerId.Trim(), StringComparison.Ordinal);
+
     /// <summary>Nodes of the DAG.</summary>
     public IReadOnlyCollection<JobDefinition> Jobs => _jobsView;
 
@@ -51,7 +79,12 @@ public sealed class WorkflowDefinition
     /// <param name="name">Human-readable name.</param>
     /// <param name="cronSchedule">Optional cron expression.</param>
     /// <param name="createdAt">Creation timestamp; converted to UTC.</param>
-    public static Result<WorkflowDefinition> Create(string? name, string? cronSchedule, DateTimeOffset createdAt)
+    /// <param name="ownerId">Optional owner identity; defaults to <see cref="SystemOwnerId"/>.</param>
+    public static Result<WorkflowDefinition> Create(
+        string? name,
+        string? cronSchedule,
+        DateTimeOffset createdAt,
+        string? ownerId = null)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -70,11 +103,29 @@ public sealed class WorkflowDefinition
             return Result.Failure<WorkflowDefinition>(DomainErrors.Definition.CronTooLong(MaxCronLength));
         }
 
+        var normalizedOwner = NormalizeOwnerId(ownerId);
+
         return Result.Success(new WorkflowDefinition(
             Guid.CreateVersion7(),
             trimmedName,
             trimmedCron,
-            createdAt.ToUniversalTime()));
+            createdAt.ToUniversalTime(),
+            normalizedOwner));
+    }
+
+    /// <summary>Normalizes an owner identity, falling back to the system owner.</summary>
+    /// <param name="ownerId">Candidate owner identity.</param>
+    public static string NormalizeOwnerId(string? ownerId)
+    {
+        if (string.IsNullOrWhiteSpace(ownerId))
+        {
+            return SystemOwnerId;
+        }
+
+        var trimmed = ownerId.Trim();
+        return trimmed.Length <= MaxOwnerIdLength
+            ? trimmed
+            : trimmed[..MaxOwnerIdLength];
     }
 
     /// <summary>
@@ -246,9 +297,16 @@ public sealed class WorkflowDefinition
         string name,
         string? cronSchedule,
         DateTimeOffset createdAt,
+        string? ownerId,
         IEnumerable<JobDefinition> jobs)
     {
-        var definition = new WorkflowDefinition(id, name, cronSchedule, createdAt.ToUniversalTime());
+        var definition = new WorkflowDefinition(
+            id,
+            name,
+            cronSchedule,
+            createdAt.ToUniversalTime(),
+            NormalizeOwnerId(ownerId));
+
         definition._jobs.AddRange(jobs);
         return definition;
     }

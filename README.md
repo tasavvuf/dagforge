@@ -9,17 +9,17 @@ execution plan and exposes the same domain engine through four surfaces:
 * a **REST control plane** for definitions, manual triggers and run inspection;
 * a **gRPC worker fleet** that claims work with `FOR UPDATE SKIP LOCKED`;
 * a **SignalR live-log hub** grouped per workflow run;
-* a **dark, single-file dashboard** that renders the DAG with Mermaid.js and
-  streams worker output into a terminal drawer.
+* a **multi-workflow dashboard** with Neon Auth sign-in, a searchable workflow
+  sidebar, DAG builder, run history, and a live execution terminal.
 
-> **Status: Phase 4 complete.**
+> **Status: Phase 5 complete.**
 > Phase 1 (domain model, DAG algorithms, execution planner) and Phase 2
 > (EF Core 9/PostgreSQL persistence, atomic leasing, lease-expiry reaper) are
 > done. Phase 3 ships the gRPC worker control plane, a SignalR live-log hub and
 > a concurrent worker node. Phase 4 adds the REST API, a live DAG visualizer,
 > multi-stage Dockerfiles and a Compose stack with **PostgreSQL 17 + one API +
-> three worker replicas**. Cron scheduling, cancellation sweeps and worker
-> authentication are next.
+> three worker replicas**. Phase 5 adds Managed Better Auth (Neon Auth) with
+> per-user workflow isolation, a multi-workflow UI and an idempotent demo seed.
 
 ## Quick start (Docker Compose)
 
@@ -29,11 +29,31 @@ cd dagforge
 docker compose up --build
 ```
 
-Open **<http://localhost:5050>**. The dashboard pre-fills a diamond DAG
-(`build → {lint, unit-tests} → publish`); click **Create workflow**, then
-**Trigger run**. The API applies migrations on startup, and Compose starts
-three worker containers from `deploy.replicas: 3`, so a single run demonstrates
-concurrent leasing without any extra setup.
+Open **<http://localhost:5050>**. The dashboard now starts with a sign-in
+screen. Create an account, or seed the demo accounts first:
+
+```bash
+DAGFORGE_API_BASE=http://localhost:5050 \
+DAGFORGE_ORIGIN=http://localhost:5050 \
+node deploy/seed/seed-demo.mjs
+```
+
+Then sign in with one of the accounts below. Each account only sees its own
+workflows. Select a workflow in the sidebar, open **Run workflow**, and watch
+the Mermaid DAG colour in as the three worker containers stream logs over
+SignalR.
+
+### Demo accounts
+
+| Email | Password | Seeded workflows |
+|---|---|---|
+| `demo@dagforge.dev` | `DagforgeDemo!2026` | `release-pipeline`, `nightly-etl`, `fanout-merge` |
+| `operator@dagforge.dev` | `DagforgeOperator!2026` | `ops-healthcheck` |
+
+> Demo accounts are created by `deploy/seed/seed-demo.mjs`. Change the
+> passwords before exposing a deployment to untrusted users; the seed script
+> only creates them when they do not exist, so it never overwrites a changed
+> password.
 
 If your Compose version ignores `deploy.replicas`, use:
 
@@ -59,8 +79,9 @@ dagforge/
 ├── docker-compose.yml             # PostgreSQL 17 + API + 3 worker replicas
 ├── docs/
 │   └── screenshots/               # dashboard captures used by this README
-├── scripts/
-│   └── seed-demo.sql              # diamond DAG with one flaky job
+├── deploy/
+│   ├── render/                    # single-image API + worker for Render
+│   └── seed/seed-demo.mjs         # auth-aware demo accounts + workflows
 ├── src/
 │   ├── Dagforge.Domain/           # zero NuGet dependencies
 │   │   ├── Primitives/
@@ -85,7 +106,7 @@ dagforge/
 │   │   │   ├── DagforgeDbContextFactory.cs
 │   │   │   ├── PostgresConnectionString.cs # key/value or postgresql:// URL
 │   │   │   ├── Configurations/             # Fluent API, snake_case schema
-│   │   │   ├── Migrations/                 # InitialCreate
+│   │   │   ├── Migrations/                 # InitialCreate + AddWorkflowOwnership
 │   │   │   └── Repositories/
 │   │   │       ├── JobLeaseRepository.cs   # FOR UPDATE SKIP LOCKED
 │   │   │       ├── LeaseReaperRepository.cs
@@ -97,13 +118,14 @@ dagforge/
 │   ├── Dagforge.Contracts/        # orchestrator.proto → server + client stubs
 │   ├── Dagforge.Api/              # ASP.NET Core host (REST + gRPC + SignalR)
 │   │   ├── Dockerfile             # multi-stage, non-root runtime
+│   │   ├── Auth/                  # Neon Auth JWT handler + EdDSA validator
 │   │   ├── Contracts/             # REST request/response DTOs
 │   │   ├── Mapping/               # domain ↔ transport mapping
 │   │   ├── Endpoints/             # Minimal API workflow endpoints
 │   │   ├── Grpc/OrchestratorGrpcService.cs
 │   │   ├── Hubs/ExecutionHub.cs
 │   │   ├── Realtime/ExecutionLogEvent.cs
-│   │   └── wwwroot/index.html     # Mermaid + SignalR dashboard
+│   │   └── wwwroot/               # index.html, styles.css, app.js, config.js
 │   └── Dagforge.Worker/           # concurrent worker console host
 │       ├── Dockerfile
 │       ├── WorkerNodeService.cs
@@ -522,15 +544,42 @@ simulates them so the orchestration path can be exercised safely:
 ### 7.1 Endpoints
 
 The REST surface is intentionally small; it reuses the same
-`Result<T> → ErrorType → HTTP` mapping as the gRPC service.
+`Result<T> → ErrorType → HTTP` mapping as the gRPC service. Every route below
+requires a Managed Better Auth bearer token and is scoped to the token's
+`sub` claim; another user's definition or run returns `404`.
 
 | Method | Route | Success | Purpose |
 |---|---|---|---|
-| `POST` | `/api/workflows` | `201` | Validate a JSON DAG, persist it and return the definition |
-| `GET` | `/api/workflows` | `200` | List stored definitions (newest first) for the dashboard picker |
-| `GET` | `/api/workflows/{id}` | `200` | Load one definition with jobs and resolved edges |
+| `GET` | `/api/me` | `200` | Return the signed-in user id, email and name |
+| `POST` | `/api/workflows` | `201` | Validate a JSON DAG, persist it under the caller and return it |
+| `GET` | `/api/workflows` | `200` | List only the caller's definitions (newest first) |
+| `GET` | `/api/workflows/{id}` | `200` | Load one owned definition with jobs and resolved edges |
 | `POST` | `/api/workflows/{id}/trigger` | `201` | Create a run, snapshot retry policies and unlock root jobs |
+| `GET` | `/api/workflows/{id}/runs` | `200` | Recent runs of an owned definition, newest first |
 | `GET` | `/api/runs/{runId}` | `200` | Full run, per-node state, edges and aggregate counts |
+
+Requests without a valid JWT get `401`; a valid JWT for a different owner gets
+`404`, so the API never reveals that someone else's workflow exists. The
+dashboard obtains the JWT from `getSession().session.token` (Managed Auth's
+`set-auth-jwt` response header) and sends it as `Authorization: Bearer …`.
+SignalR sends the same token through `accessTokenFactory`; `JoinRun` also
+verifies that the run belongs to the caller before joining the group.
+
+For curl, sign in once and keep the JWT in a shell variable:
+
+```bash
+AUTH="https://ep-square-frog-bk6qmqxb.neonauth.c-2.ap-southeast-2.aws.neon.tech/dagforge/auth"
+ORIGIN="https://dagforge-web.vercel.app"
+COOKIE=$(curl -sS -D - -o /dev/null -X POST "$AUTH/sign-in/email" \
+  -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
+  -d '{"email":"demo@dagforge.dev","password":"DagforgeDemo!2026"}' \
+  | grep -i '^set-cookie' | sed -E 's/^[^:]+: //' | cut -d';' -f1 | tr -d '\r')
+TOKEN=$(curl -sS -D - -o /dev/null "$AUTH/get-session" \
+  -H "Origin: $ORIGIN" -H "Cookie: $COOKIE" \
+  | grep -i '^set-auth-jwt' | sed -E 's/^[^:]+: //' | tr -d '\r')
+
+curl -sS http://localhost:5050/api/workflows -H "Authorization: Bearer $TOKEN"
+```
 
 Domain errors map to transport statuses without exceptions in the application
 layer:
@@ -627,19 +676,49 @@ exact DFS path in `detail` and a stable `code`:
 
 ### 7.2 Live dashboard
 
-`src/Dagforge.Api/wwwroot/index.html` is a dependency-free single file served
-by the API. It uses two CDN libraries:
+`src/Dagforge.Api/wwwroot` is a small static app served by the API and by
+Vercel. It is split into four files:
 
-* **Mermaid.js 11** renders the definition as a `flowchart LR`. Each render is
-  rebuilt from the run's `nodes` and `edges`, so the layout is stable and the
-  diagram never needs a server-side image.
-* **SignalR JS** connects to `/hubs/executions`, calls `JoinRun(runId)`, and
-  receives `ExecutionLog` and `JobCompleted` events for that run only.
+| File | Purpose |
+|---|---|
+| `index.html` | Login screen and the application shell (sidebar, overview, builder, run view) |
+| `styles.css` | Dark design system, responsive layout and diagram/log styling |
+| `app.js` | ES module: auth, REST calls, routing, Mermaid rendering, SignalR |
+| `config.js` | Resolves the API origin and the Neon Auth branch URL |
+
+The dashboard signs in with Managed Better Auth through `@neon/auth`. The
+session JWT is attached to every REST call and to the SignalR handshake. A
+`401` triggers one silent token refresh; if that fails, the app returns to the
+sign-in screen.
+
+The workspace is organized around the authenticated user:
+
+* **Sidebar** — searchable list of the caller's workflows with job count and
+  schedule. Selecting one opens its overview; **New workflow** opens the
+  builder. The list is refreshed after create/trigger.
+* **Overview** — definition metadata, run statistics, a Mermaid DAG, a job
+  table (task key, dependencies, retries, timeout, payload) and the 20 most
+  recent runs. **Run workflow** triggers immediately; **Duplicate** loads the
+  definition into the builder as a new workflow.
+* **Builder** — name, optional cron, JSON editor and three starter templates
+  (release pipeline, nightly ETL, fan-out/fan-in). The preview validates the
+  JSON locally (duplicate keys, unknown dependencies) and renders the DAG as
+  you type. The server remains the authority: cycles still return `400` with
+  the exact DFS path.
+* **Run view** — live status, counts, timing, a status-coloured Mermaid DAG
+  and an execution terminal with follow, download, clear and collapse. A
+  2-second poll of `GET /api/runs/{runId}` is the fallback when SignalR cannot
+  connect, so the DAG still advances if the WebSocket is blocked.
+
+Mermaid.js 11 and `@neon/auth` are loaded as ES modules from jsDelivr; SignalR
+JS is a classic script. Each Mermaid render is rebuilt from the run's `nodes`
+and `edges`, so the layout is stable and the diagram never needs a server-side
+image.
 
 `wwwroot/config.js` resolves the API origin once: same-origin on `localhost`
 and `*.onrender.com`, and the public Render URL when the dashboard is hosted
-statically on Vercel. Set `window.DAGFORGE_API_BASE` before `config.js` loads
-to override it for another host.
+statically on Vercel. `window.DAGFORGE_API_BASE` and
+`window.DAGFORGE_AUTH_URL` override the defaults before the file loads.
 
 Node classes are driven by `JobExecutionStatus`:
 
@@ -651,12 +730,6 @@ Node classes are driven by `JobExecutionStatus`:
 | `Succeeded` | emerald | terminal success |
 | `Failed` | red | terminal failure; dependents will be skipped |
 | `Skipped` | muted grey | upstream failure, skip or cancellation |
-
-The header shows the run status and live counts. The bottom drawer tails
-stdout/stderr with per-task prefixes, colours stderr and completion lines, and
-keeps the last 2,000 lines. A 2-second poll of `GET /api/runs/{runId}` is the
-fallback when SignalR cannot connect, so the DAG still advances if the WebSocket
-is blocked.
 
 The first heartbeat for a leased job also acknowledges the work and moves the
 execution from `Leased` to `Running`. The dashboard therefore distinguishes
@@ -706,9 +779,15 @@ The shipped demo splits the system across three managed pieces:
 
 | Piece | Host | What runs |
 |---|---|---|
-| Dashboard | Vercel static site | `src/Dagforge.Api/wwwroot` (`index.html`, `config.js`) |
+| Dashboard | Vercel static site | `src/Dagforge.Api/wwwroot` (`index.html`, `styles.css`, `app.js`, `config.js`) |
 | Control plane + worker | Render Docker web service, Singapore | `Dagforge.Api` on `$PORT`, gRPC on `5051`, one `Dagforge.Worker` |
-| PostgreSQL | Neon, `ap-southeast-2` | the `dagforge` database |
+| PostgreSQL + Auth | Neon, `ap-southeast-2` | the `dagforge` database and its `neon_auth` schema |
+
+Live deployment:
+
+* Dashboard: <https://dagforge-web.vercel.app>
+* API + worker: <https://dagforge-control-plane.onrender.com>
+* Render service: <https://dashboard.render.com/web/srv-dc98go8m7kps73fng96g>
 
 `deploy/render/Dockerfile` publishes both projects into one image and
 `deploy/render/run.sh` supervises the API and worker processes. The API listens
@@ -716,6 +795,18 @@ on Render's `$PORT` (the `PORT` override in `Program.cs` rewrites the Kestrel
 endpoint) and keeps gRPC on `127.0.0.1:5051`; the worker reaches it over
 loopback, so the free web plan hosts the whole control plane. `render.yaml` is
 the matching Blueprint and prompts for `DAGFORGE_CONNECTION`.
+
+Neon Auth is already enabled on the `dagforge` database. The API needs only
+one auth setting:
+
+```text
+NEON_AUTH_BASE_URL=https://ep-square-frog-bk6qmqxb.neonauth.c-2.ap-southeast-2.aws.neon.tech/dagforge/auth
+```
+
+The issuer and audience are derived from that URL's origin and the JWKS is
+fetched from `<base>/.well-known/jwks.json`. If the variable is missing, the
+API fails closed: `/api` and `/hubs` return `401`, while `/health` and the
+static dashboard stay reachable.
 
 Deploy order:
 
@@ -732,9 +823,19 @@ Deploy order:
    ```
 
    `vercel.json` publishes `src/Dagforge.Api/wwwroot` without a build step.
-4. Create and trigger a workflow from the Vercel URL. SignalR connects directly
-   to Render (CORS is open), and the 2-second poll remains the fallback when
-   WebSockets are blocked.
+4. Seed the demo accounts and workflows once:
+
+   ```bash
+   node deploy/seed/seed-demo.mjs
+   ```
+
+   The script signs up (or signs in) the demo users, obtains a JWT through
+   `set-auth-jwt`, creates any missing workflows and triggers one run per
+   workflow. It is idempotent and prints the demo logins at the end.
+5. Open the Vercel URL, sign in as `demo@dagforge.dev` /
+   `DagforgeDemo!2026`, select a workflow, and trigger a run. SignalR connects
+   directly to Render (CORS allows the bearer token), and the 2-second poll
+   remains the fallback when WebSockets are blocked.
 
 The free Render web service sleeps after idle traffic, and a suspended Neon
 branch wakes on the first query, so the first request after a pause can take a
@@ -743,19 +844,19 @@ for the gRPC port, which Kestrel binds after migrations finish.
 
 ---
 
-## 8. Test coverage (82 Phase 1 + 21 Phase 2 + 35 Phase 3/4 tests)
+## 8. Test coverage (82 Phase 1 + 21 Phase 2 + 40 Phase 3/4/5 tests)
 
 `dotnet test` result (no database required):
 
 ```
-Passed! - Failed: 0, Passed: 128, Skipped: 10, Total: 138
+Passed! - Failed: 0, Passed: 133, Skipped: 10, Total: 143
 ```
 
 With `DAGFORGE_TEST_DB` pointing at a disposable PostgreSQL database, all ten
 database facts also run:
 
 ```
-Passed! - Failed: 0, Passed: 138, Skipped: 0, Total: 138
+Passed! - Failed: 0, Passed: 143, Skipped: 0, Total: 143
 ```
 
 | Area | Proven behaviour |
@@ -796,7 +897,7 @@ export PATH="$HOME/.dotnet:$PATH"
 cd dagforge
 
 dotnet build Dagforge.sln -c Release
-dotnet test  Dagforge.sln -c Release   # 128 run, 10 skipped without a database
+dotnet test  Dagforge.sln -c Release   # 133 run, 10 skipped without a database
 ```
 
 Both complete with **0 warnings, 0 errors** (nullable warnings are promoted to
@@ -822,14 +923,28 @@ Both the `postgresql://` URL form and the Npgsql key/value form are accepted;
 The same value can be supplied as `ConnectionStrings:Dagforge` or
 `DATABASE_URL`. Local PostgreSQL works identically with a key/value string.
 
+Managed Better Auth is enabled on the Neon branch. Point the API at it with:
+
+```bash
+export NEON_AUTH_BASE_URL="https://ep-square-frog-bk6qmqxb.neonauth.c-2.ap-southeast-2.aws.neon.tech/dagforge/auth"
+```
+
+Without it, `/api` and `/hubs` return `401` (fail closed); `/health` and the
+static dashboard remain reachable. The auth issuer and audience are the URL
+origin, and the EdDSA signing key is read from
+`<base>/.well-known/jwks.json`.
+
 ### 9.2 Run the control plane and a worker
 
 ```bash
 # terminal 1 — REST + dashboard on :5050, gRPC on :5051
+export NEON_AUTH_BASE_URL="https://ep-square-frog-bk6qmqxb.neonauth.c-2.ap-southeast-2.aws.neon.tech/dagforge/auth"
 dotnet run --project src/Dagforge.Api
 
-# terminal 2 — optional: seed the demo DAG directly in SQL
-psql "$DAGFORGE_CONNECTION" -f scripts/seed-demo.sql
+# terminal 2 — seed demo accounts, workflows and first runs
+DAGFORGE_API_BASE=http://localhost:5050 \
+DAGFORGE_ORIGIN=http://localhost:5050 \
+node deploy/seed/seed-demo.mjs
 
 # terminal 3 — concurrent worker (simulated tasks)
 dotnet run --project src/Dagforge.Worker
@@ -837,13 +952,15 @@ dotnet run --project src/Dagforge.Worker
 
 The API exposes:
 
-* `http://localhost:5050/` — the live dashboard. It pre-fills a diamond DAG;
-  **Create workflow** → **Trigger run** starts an execution and renders it.
+* `http://localhost:5050/` — the dashboard. Sign in with
+  `demo@dagforge.dev` / `DagforgeDemo!2026`, pick a workflow in the sidebar,
+  then **Run workflow**.
 * `GET http://localhost:5050/health` — process + database reachability.
-* `http://localhost:5050/api/workflows` and `/api/runs/{runId}` — REST control
-  plane (see section 7.1).
-* `http://localhost:5050/hubs/executions` — SignalR hub; call `JoinRun(runId)`
-  to receive `ExecutionLog` and `JobCompleted` events for one run.
+* `http://localhost:5050/api/workflows`, `/api/workflows/{id}/runs` and
+  `/api/runs/{runId}` — authenticated REST control plane (section 7.1).
+* `http://localhost:5050/hubs/executions` — authenticated SignalR hub; call
+  `JoinRun(runId)` to receive `ExecutionLog` and `JobCompleted` events for one
+  run.
 * gRPC reflection on `:5051` (for example `grpcurl -plaintext localhost:5051 list`).
 
 The API applies pending EF migrations on startup unless
@@ -875,7 +992,7 @@ database — the safest option is a separate Neon branch:
 ```bash
 neon branches create --name test
 export DAGFORGE_TEST_DB="postgresql://user:password@ep-yyyy-pooler.c-2.<region>.aws.neon.tech/dagforge?sslmode=require&channel_binding=require"
-dotnet test Dagforge.sln           # 138 run, 0 skipped
+dotnet test Dagforge.sln           # 143 run, 0 skipped
 ```
 
 Without the variable the ten database facts are reported as skipped, which

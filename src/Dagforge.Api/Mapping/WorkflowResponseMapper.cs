@@ -43,8 +43,28 @@ public static class WorkflowResponseMapper
             definition.Jobs.Count);
     }
 
-    /// <summary>Maps a definition to its full representation.</summary>
-    /// <param name="definition">Persisted definition.</param>
+    /// <summary>Maps a run to its compact history representation.</summary>
+    /// <param name="run">Run loaded with its executions.</param>
+    public static RunSummaryResponse ToSummary(WorkflowRun run)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+
+        return new RunSummaryResponse(
+            run.Id,
+            run.WorkflowDefinitionId,
+            run.Definition.Name,
+            run.Status.ToString(),
+            run.CreatedAt,
+            run.StartedAt,
+            run.CompletedAt,
+            run.Executions.Count,
+            run.Executions.Count(execution => execution.Status == JobExecutionStatus.Succeeded),
+            run.Executions.Count(execution => execution.Status == JobExecutionStatus.Failed),
+            run.Executions.Count(execution =>
+                execution.Status is JobExecutionStatus.Leased or JobExecutionStatus.Running));
+    }
+
+    /// <summary>Maps a definition to its full representation.</summary>    /// <param name="definition">Persisted definition.</param>
     public static WorkflowResponse ToResponse(WorkflowDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);

@@ -32,6 +32,23 @@ public sealed record WorkflowSummaryResponse(
     DateTimeOffset CreatedAt,
     int JobCount);
 
+/// <summary>Compact run row used by the workflow history panel.</summary>
+public sealed record RunSummaryResponse(
+    Guid RunId,
+    Guid WorkflowDefinitionId,
+    string WorkflowName,
+    string Status,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? StartedAt,
+    DateTimeOffset? CompletedAt,
+    int Total,
+    int Succeeded,
+    int Failed,
+    int Running);
+
+/// <summary>Identity of the signed-in dashboard user.</summary>
+public sealed record CurrentUserResponse(string Id, string? Email, string? Name);
+
 /// <summary>Full definition representation.</summary>
 public sealed record WorkflowResponse(
     Guid Id,

@@ -131,6 +131,68 @@ public sealed class WorkflowManagementServiceTests
     }
 
     [Fact]
+    public async Task CreateDefinitionAsync_StampsTheAuthenticatedOwner()
+    {
+        var definition = (await _service.CreateDefinitionAsync(
+            new WorkflowDraft("owned", null, [Job("build")]),
+            ownerId: "user-123")).AssertSuccess();
+
+        definition.OwnerId.Should().Be("user-123");
+        definition.IsOwnedBy("user-123").Should().BeTrue();
+        definition.IsOwnedBy("user-456").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task CreateDefinitionAsync_DefaultsToTheSystemOwner()
+    {
+        var definition = (await _service.CreateDefinitionAsync(
+            new WorkflowDraft("system-owned", null, [Job("build")]))).AssertSuccess();
+
+        definition.OwnerId.Should().Be(WorkflowDefinition.SystemOwnerId);
+    }
+
+    [Fact]
+    public async Task TriggerRunAsync_ReturnsNotFoundForAnotherUsersDefinition()
+    {
+        var definition = (await _service.CreateDefinitionAsync(
+            new WorkflowDraft("private", null, [Job("build")]),
+            ownerId: "owner-a")).AssertSuccess();
+
+        var error = (await _service.TriggerRunAsync(definition.Id, ownerId: "owner-b")).AssertFailure();
+
+        error.Code.Should().Be("workflow.not-found");
+        _repository.Runs.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetRunAsync_ReturnsNotFoundForAnotherUsersRun()
+    {
+        var definition = (await _service.CreateDefinitionAsync(
+            new WorkflowDraft("private-run", null, [Job("build")]),
+            ownerId: "owner-a")).AssertSuccess();
+        var run = (await _service.TriggerRunAsync(definition.Id, ownerId: "owner-a")).AssertSuccess();
+
+        var error = (await _service.GetRunAsync(run.Id, ownerId: "owner-b")).AssertFailure();
+
+        error.Code.Should().Be("run.not-found");
+    }
+
+    [Fact]
+    public async Task ListDefinitionsAsync_OnlyReturnsTheCallersWorkflows()
+    {
+        await _service.CreateDefinitionAsync(
+            new WorkflowDraft("a-one", null, [Job("build")]),
+            ownerId: "owner-a");
+        await _service.CreateDefinitionAsync(
+            new WorkflowDraft("b-one", null, [Job("build")]),
+            ownerId: "owner-b");
+
+        var owned = await _service.ListDefinitionsAsync("owner-a");
+
+        owned.Should().ContainSingle().Which.Name.Should().Be("a-one");
+    }
+
+    [Fact]
     public async Task GetRunAsync_ReturnsNotFoundForUnknownRun()
     {
         var error = (await _service.GetRunAsync(Guid.CreateVersion7())).AssertFailure();
@@ -160,10 +222,28 @@ public sealed class WorkflowManagementServiceTests
             CancellationToken cancellationToken = default) =>
             Task.FromResult(Definitions.GetValueOrDefault(definitionId));
 
+        public Task<WorkflowDefinition?> FindDefinitionAsync(
+            Guid definitionId,
+            string ownerId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(Definitions.TryGetValue(definitionId, out var definition) &&
+                              definition.OwnerId == ownerId
+                ? definition
+                : null);
+
         public Task<IReadOnlyList<WorkflowDefinition>> ListDefinitionsAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<WorkflowDefinition>>(
                 Definitions.Values.OrderByDescending(definition => definition.CreatedAt).ToArray());
+
+        public Task<IReadOnlyList<WorkflowDefinition>> ListDefinitionsAsync(
+            string ownerId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<WorkflowDefinition>>(
+                Definitions.Values
+                    .Where(definition => definition.OwnerId == ownerId)
+                    .OrderByDescending(definition => definition.CreatedAt)
+                    .ToArray());
 
         public Task AddRunAsync(WorkflowRun run, CancellationToken cancellationToken = default)
         {
@@ -175,5 +255,27 @@ public sealed class WorkflowManagementServiceTests
             Guid runId,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(Runs.GetValueOrDefault(runId));
+
+        public Task<WorkflowRun?> FindRunAsync(
+            Guid runId,
+            string ownerId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(Runs.TryGetValue(runId, out var run) &&
+                            run.Definition.OwnerId == ownerId
+                ? run
+                : null);
+
+        public Task<IReadOnlyList<WorkflowRun>> ListRunsAsync(
+            Guid definitionId,
+            string ownerId,
+            int limit,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<WorkflowRun>>(
+                Runs.Values
+                    .Where(run => run.WorkflowDefinitionId == definitionId &&
+                                  run.Definition.OwnerId == ownerId)
+                    .OrderByDescending(run => run.CreatedAt)
+                    .Take(limit)
+                    .ToArray());
     }
 }

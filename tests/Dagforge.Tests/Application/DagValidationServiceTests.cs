@@ -153,7 +153,7 @@ public sealed class DagValidationServiceTests
             Guid.CreateVersion7(), definitionId, "build", "{}", 0, 60, []);
 
         var corrupt = WorkflowDefinition.Rehydrate(
-            definitionId, "corrupt", null, TestWorkflows.Now, [first, second]);
+            definitionId, "corrupt", null, TestWorkflows.Now, null, [first, second]);
 
         var error = _sut.Validate(corrupt).AssertFailure();
 

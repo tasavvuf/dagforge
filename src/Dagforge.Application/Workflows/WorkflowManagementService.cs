@@ -28,9 +28,11 @@ public sealed class WorkflowManagementService(
     /// aggregate.
     /// </summary>
     /// <param name="draft">Normalized definition input.</param>
+    /// <param name="ownerId">Authenticated owner; defaults to the system owner.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     public async Task<Result<WorkflowDefinition>> CreateDefinitionAsync(
         WorkflowDraft? draft,
+        string? ownerId = null,
         CancellationToken cancellationToken = default)
     {
         if (draft is null)
@@ -46,7 +48,8 @@ public sealed class WorkflowManagementService(
         var definitionResult = WorkflowDefinition.Create(
             draft.Name,
             draft.CronSchedule,
-            timeProvider.GetUtcNow());
+            timeProvider.GetUtcNow(),
+            ownerId);
 
         if (definitionResult.IsFailure)
         {
@@ -113,12 +116,17 @@ public sealed class WorkflowManagementService(
     /// Creates a running instance of a definition and unlocks every root job.
     /// </summary>
     /// <param name="definitionId">Definition to instantiate.</param>
+    /// <param name="ownerId">Authenticated owner; defaults to the system owner.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     public async Task<Result<WorkflowRun>> TriggerRunAsync(
         Guid definitionId,
+        string? ownerId = null,
         CancellationToken cancellationToken = default)
     {
-        var definition = await repository.FindDefinitionAsync(definitionId, cancellationToken);
+        var definition = await repository.FindDefinitionAsync(
+            definitionId,
+            WorkflowDefinition.NormalizeOwnerId(ownerId),
+            cancellationToken);
         if (definition is null)
         {
             return Result.Failure<WorkflowRun>(WorkflowErrors.DefinitionNotFound(definitionId));
@@ -159,12 +167,17 @@ public sealed class WorkflowManagementService(
 
     /// <summary>Loads a run with its execution states and defining graph.</summary>
     /// <param name="runId">Run to load.</param>
+    /// <param name="ownerId">Authenticated owner; defaults to the system owner.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     public async Task<Result<WorkflowRun>> GetRunAsync(
         Guid runId,
+        string? ownerId = null,
         CancellationToken cancellationToken = default)
     {
-        var run = await repository.FindRunAsync(runId, cancellationToken);
+        var run = await repository.FindRunAsync(
+            runId,
+            WorkflowDefinition.NormalizeOwnerId(ownerId),
+            cancellationToken);
         return run is null
             ? Result.Failure<WorkflowRun>(WorkflowErrors.RunNotFound(runId))
             : Result.Success(run);
@@ -172,20 +185,45 @@ public sealed class WorkflowManagementService(
 
     /// <summary>Loads one definition with its jobs.</summary>
     /// <param name="definitionId">Definition to load.</param>
+    /// <param name="ownerId">Authenticated owner; defaults to the system owner.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     public async Task<Result<WorkflowDefinition>> GetDefinitionAsync(
         Guid definitionId,
+        string? ownerId = null,
         CancellationToken cancellationToken = default)
     {
-        var definition = await repository.FindDefinitionAsync(definitionId, cancellationToken);
+        var definition = await repository.FindDefinitionAsync(
+            definitionId,
+            WorkflowDefinition.NormalizeOwnerId(ownerId),
+            cancellationToken);
         return definition is null
             ? Result.Failure<WorkflowDefinition>(WorkflowErrors.DefinitionNotFound(definitionId))
             : Result.Success(definition);
     }
 
-    /// <summary>Lists every stored definition, newest first.</summary>
+    /// <summary>Lists definitions owned by the caller, newest first.</summary>
+    /// <param name="ownerId">Authenticated owner; defaults to the system owner.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     public Task<IReadOnlyList<WorkflowDefinition>> ListDefinitionsAsync(
+        string? ownerId = null,
         CancellationToken cancellationToken = default) =>
-        repository.ListDefinitionsAsync(cancellationToken);
+        repository.ListDefinitionsAsync(
+            WorkflowDefinition.NormalizeOwnerId(ownerId),
+            cancellationToken);
+
+    /// <summary>Lists recent runs of an owned definition, newest first.</summary>
+    /// <param name="definitionId">Definition whose runs are requested.</param>
+    /// <param name="ownerId">Authenticated owner; defaults to the system owner.</param>
+    /// <param name="limit">Maximum number of runs to return (1-50).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public Task<IReadOnlyList<WorkflowRun>> ListRunsAsync(
+        Guid definitionId,
+        string? ownerId = null,
+        int limit = 20,
+        CancellationToken cancellationToken = default) =>
+        repository.ListRunsAsync(
+            definitionId,
+            WorkflowDefinition.NormalizeOwnerId(ownerId),
+            limit,
+            cancellationToken);
 }

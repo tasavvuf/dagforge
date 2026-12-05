@@ -36,10 +36,32 @@ public sealed class WorkflowRepository(DagforgeDbContext dbContext) : IWorkflowR
             .SingleOrDefaultAsync(definition => definition.Id == definitionId, cancellationToken);
 
     /// <inheritdoc />
+    public Task<WorkflowDefinition?> FindDefinitionAsync(
+        Guid definitionId,
+        string ownerId,
+        CancellationToken cancellationToken = default) =>
+        dbContext.WorkflowDefinitions
+            .Include(definition => definition.Jobs)
+            .SingleOrDefaultAsync(
+                definition => definition.Id == definitionId && definition.OwnerId == ownerId,
+                cancellationToken);
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<WorkflowDefinition>> ListDefinitionsAsync(
         CancellationToken cancellationToken = default) =>
         await dbContext.WorkflowDefinitions
             .AsNoTracking()
+            .Include(definition => definition.Jobs)
+            .OrderByDescending(definition => definition.CreatedAt)
+            .ToListAsync(cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<WorkflowDefinition>> ListDefinitionsAsync(
+        string ownerId,
+        CancellationToken cancellationToken = default) =>
+        await dbContext.WorkflowDefinitions
+            .AsNoTracking()
+            .Where(definition => definition.OwnerId == ownerId)
             .Include(definition => definition.Jobs)
             .OrderByDescending(definition => definition.CreatedAt)
             .ToListAsync(cancellationToken);
@@ -63,4 +85,32 @@ public sealed class WorkflowRepository(DagforgeDbContext dbContext) : IWorkflowR
             .Include(run => run.Executions)
             .AsSplitQuery()
             .SingleOrDefaultAsync(run => run.Id == runId, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<WorkflowRun?> FindRunAsync(
+        Guid runId,
+        string ownerId,
+        CancellationToken cancellationToken = default) =>
+        dbContext.WorkflowRuns
+            .Where(run => run.Definition.OwnerId == ownerId)
+            .Include(run => run.Definition)
+            .ThenInclude(definition => definition.Jobs)
+            .Include(run => run.Executions)
+            .AsSplitQuery()
+            .SingleOrDefaultAsync(run => run.Id == runId, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<WorkflowRun>> ListRunsAsync(
+        Guid definitionId,
+        string ownerId,
+        int limit,
+        CancellationToken cancellationToken = default) =>
+        await dbContext.WorkflowRuns
+            .AsNoTracking()
+            .Where(run => run.WorkflowDefinitionId == definitionId && run.Definition.OwnerId == ownerId)
+            .Include(run => run.Definition)
+            .Include(run => run.Executions)
+            .OrderByDescending(run => run.CreatedAt)
+            .Take(Math.Clamp(limit, 1, 50))
+            .ToListAsync(cancellationToken);
 }

@@ -1,8 +1,10 @@
+using Dagforge.Api.Auth;
 using Dagforge.Api.Endpoints;
 using Dagforge.Api.Grpc;
 using Dagforge.Api.Hubs;
 using Dagforge.Infrastructure;
 using Dagforge.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -25,6 +27,54 @@ var configuredConnection = builder.Configuration.GetConnectionString("Dagforge")
 var connectionString = PostgresConnectionString.Normalize(configuredConnection);
 builder.Services.AddDagforgeInfrastructure(connectionString);
 
+// ---------------------------------------------------------------------------
+// Managed Better Auth (Neon Auth)
+//
+// The dashboard signs in against the branch Auth URL, then sends the session
+// JWT as a bearer token. NEON_AUTH_BASE_URL is the only value that must be
+// set: the issuer/audience are the URL origin and the JWKS lives under
+// <base>/.well-known/jwks.json. Explicit overrides remain available for
+// unusual deployments.
+// ---------------------------------------------------------------------------
+var neonAuthBaseUrl = builder.Configuration["NEON_AUTH_BASE_URL"]
+    ?? builder.Configuration["NeonAuth:BaseUrl"];
+
+var neonAuthOptions = builder.Configuration
+    .GetSection(NeonAuthOptions.SectionName)
+    .Get<NeonAuthOptions>() ?? new NeonAuthOptions();
+
+if (!string.IsNullOrWhiteSpace(neonAuthBaseUrl))
+{
+    var normalizedBaseUrl = neonAuthBaseUrl.Trim().TrimEnd('/');
+    var origin = new Uri(normalizedBaseUrl).GetLeftPart(UriPartial.Authority);
+
+    neonAuthOptions.JwksUrl = string.IsNullOrWhiteSpace(neonAuthOptions.JwksUrl)
+        ? $"{normalizedBaseUrl}/.well-known/jwks.json"
+        : neonAuthOptions.JwksUrl;
+    neonAuthOptions.Issuer = string.IsNullOrWhiteSpace(neonAuthOptions.Issuer)
+        ? origin
+        : neonAuthOptions.Issuer;
+    neonAuthOptions.Audience = string.IsNullOrWhiteSpace(neonAuthOptions.Audience)
+        ? origin
+        : neonAuthOptions.Audience;
+}
+
+builder.Services.Configure<NeonAuthOptions>(options =>
+{
+    options.JwksUrl = neonAuthOptions.JwksUrl;
+    options.Issuer = neonAuthOptions.Issuer;
+    options.Audience = neonAuthOptions.Audience;
+});
+
+builder.Services.AddHttpClient(nameof(NeonJwtValidator));
+builder.Services.AddSingleton<NeonJwtValidator>();
+builder.Services
+    .AddAuthentication(NeonAuthHandler.SchemeName)
+    .AddScheme<AuthenticationSchemeOptions, NeonAuthHandler>(
+        NeonAuthHandler.SchemeName,
+        _ => { });
+builder.Services.AddAuthorization();
+
 builder.Services.AddSignalR();
 builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
     policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
@@ -37,13 +87,21 @@ builder.Services.AddGrpcReflection();
 
 var app = builder.Build();
 
+if (string.IsNullOrWhiteSpace(neonAuthOptions.JwksUrl))
+{
+    app.Logger.LogWarning(
+        "Neon Auth is not configured. Set NEON_AUTH_BASE_URL so /api and /hubs can authenticate bearer tokens.");
+}
+
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
 
 app.MapGrpcService<OrchestratorGrpcService>();
 app.MapGrpcReflectionService();
-app.MapHub<ExecutionHub>("/hubs/executions");
+app.MapHub<ExecutionHub>("/hubs/executions").RequireAuthorization();
 app.MapWorkflowEndpoints();
 
 app.MapGet("/health", async (DagforgeDbContext dbContext, CancellationToken cancellationToken) =>

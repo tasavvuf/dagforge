@@ -41,6 +41,8 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       DAGFORGE_AUTO_MIGRATE: "true"
       DAGFORGE_CONNECTION: "Host=postgres;Port=5432;Database=dagforge;Username=dagforge;Password=dagforge"
+      # Auth runs on the Neon branch; the local database stores the workflows.
+      NEON_AUTH_BASE_URL: "${NEON_AUTH_BASE_URL:-https://ep-square-frog-bk6qmqxb.neonauth.c-2.ap-southeast-2.aws.neon.tech/dagforge/auth}"
     ports:
       - "5050:5050"
       - "5051:5051"
