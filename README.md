@@ -67,6 +67,11 @@ docker compose up --build --scale orchestrator-worker=3
 | --- | --- |
 | ![Dagforge DAG editor](docs/screenshots/live-dag.jpg) | ![Dagforge execution inspector](docs/screenshots/live-terminal.jpg) |
 
+The header's **Run History** tab lists every run; selecting one projects its
+statuses, durations and logs back onto the canvas.
+
+![Dagforge run history](docs/screenshots/run-history.jpg)
+
 ---
 
 ## 1. Solution layout
